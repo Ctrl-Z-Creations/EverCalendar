@@ -1,0 +1,27 @@
+## Interface: 16001
+## Title: EverCalendar
+## Notes: Guild calendar for raids, dungeons, PvP and social nights: role signups, an automatic roster with a bench, guild sync and in-game calendar sync. Type /evc to open.
+## Version: @project-version@
+## Author: Seth Sullivan
+## IconTexture: Interface\AddOns\EverCalendar\Art\minimap-scroll
+## X-Author-Team: Ctrl+Z Creations
+## X-Website: https://github.com/Ctrl-Z-Creations/EverCalendar
+## SavedVariables: EverCalendarDB
+
+Libs\LibStub\LibStub.lua
+Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
+Libs\LibDataBroker-1.1\LibDataBroker-1.1.lua
+Libs\LibDBIcon-1.0\LibDBIcon-1.0.lua
+
+Core.lua
+Data.lua
+Roster.lua
+Sync.lua
+Raid.lua
+Demo.lua
+GameCal.lua
+Seen.lua
+Decor.lua
+UI.lua
+Minimap.lua
+Options.lua

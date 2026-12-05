@@ -1,0 +1,12 @@
+package-as: EverCalendar
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
+ignore:
+  - README.md
+  - "*.zip"
+  - media
+  - Chat.lua
+  - Probe.lua

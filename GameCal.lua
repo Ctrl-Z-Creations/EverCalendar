@@ -1,0 +1,510 @@
+-- EverCalendar: game calendar hybrid. EverCalendar raids are published as guild sign-up events on
+-- the game's own calendar (stored on Blizzard's servers), and the signups people make there are read
+-- back into the roster. Roles, flex, bench, notes and leader moves stay in EverCalendar.
+--
+-- Game rules learned from /evc calprobe:
+--   * reading events and signups works any time
+--   * creating events, signing up and changing statuses only work straight from a click
+--   * no way to store notes per signup, so roles can't live on Blizzard's side
+local _, ns = ...
+local EVC = ns.EVC
+
+local gc = { events = {}, invites = {}, openId = nil, opening = nil, queue = {}, lastScan = 0 }
+EVC.gc = gc
+
+-- game status numbers (Enum.CalendarStatus on retail)
+local S = { INVITED = 0, AVAILABLE = 1, DECLINED = 2, CONFIRMED = 3, OUT = 4, STANDBY = 5, SIGNEDUP = 6, NOTSIGNED = 7, TENTATIVE = 8 }
+if Enum and Enum.CalendarStatus then
+	for k, v in pairs({ AVAILABLE = "Available", DECLINED = "Declined", CONFIRMED = "Confirmed", OUT = "Out", STANDBY = "Standby",
+		SIGNEDUP = "Signedup", NOTSIGNED = "NotSignedup", TENTATIVE = "Tentative" }) do
+		if Enum.CalendarStatus[v] then S[k] = Enum.CalendarStatus[v] end
+	end
+end
+EVC.GC_STATUS = S
+-- game status -> EverCalendar status (nil = hasn't answered)
+local MAP = { [S.AVAILABLE] = "A", [S.CONFIRMED] = "A", [S.STANDBY] = "A", [S.SIGNEDUP] = "A",
+	[S.TENTATIVE] = "T", [S.DECLINED] = "D", [S.OUT] = "D" }
+
+function EVC.GameAvailable()
+	return C_Calendar and C_Calendar.GetDayEvent and C_Calendar.OpenEvent and not EVC.demo and EVC.Store() ~= nil
+end
+
+-- don't touch the calendar while the player has the game's calendar window open (we'd move it around)
+local function BlizzardCalendarOpen()
+	return CalendarFrame and CalendarFrame.IsShown and CalendarFrame:IsShown()
+end
+
+-- the title an EverCalendar raid gets on the game calendar (calendar titles are short)
+function EVC.GameTitle(ev)
+	local t = (ev.name or "Raid") .. " (" .. (ev.code or "?") .. ")"
+	if #t > 31 then t = (ev.code or "Raid") .. " raid" end
+	return t
+end
+
+local function GameDescription(ev)
+	local d = (ev.note and (ev.note .. "\n\n") or "") .. "Sign up here or in the EverCalendar addon."
+	d = d:gsub("|", "/")
+	if #d > 250 then d = d:sub(1, 247) .. "..." end
+	return d
+end
+
+-- ---------- scanning the calendar ----------
+-- key for matching: realm date + start time
+local function Key(y, m, d, h, mi) return string.format("%04d%02d%02d-%02d%02d", y, m, d, h or 0, mi or 0) end
+local function EvKey(ev)
+	local r = EVC.RealmDate(ev.start)
+	return Key(r.year, r.month, r.day, r.hour, r.min)
+end
+
+-- the game can hand addons "secret" values (in combat, instances, or after taint): they can't be
+-- compared or used as keys, so any secret field means "can't read the calendar right now"
+local Secret = EVC.IsSecret
+local function AnySecret(...)
+	for i = 1, select("#", ...) do if Secret((select(i, ...))) then return true end end
+	return false
+end
+
+function EVC.GameScan()
+	if not EVC.GameAvailable() then return end
+	local list = {}
+	for offset = 0, 1 do
+		for day = 1, 31 do
+			local okN, n = pcall(C_Calendar.GetNumDayEvents, offset, day)
+			if okN and type(n) == "number" then
+				for i = 1, n do
+					local okE, e = pcall(C_Calendar.GetDayEvent, offset, day, i)
+					if okE and type(e) == "table" and AnySecret(e.calendarType, e.title, e.startTime, e.inviteStatus) then
+						gc.secret = GetTime()
+						return -- keep the last good scan
+					end
+					local st = okE and type(e) == "table" and e.startTime
+					if st and AnySecret(st.year, st.month, st.monthDay, st.hour, st.minute) then
+						gc.secret = GetTime()
+						return
+					end
+					if okE and type(e) == "table" and e.calendarType == "GUILD_EVENT" and type(st) == "table" then
+						list[#list + 1] = { offset = offset, day = day, index = i, title = e.title or "",
+							key = Key(st.year or 0, st.month or 0, st.monthDay or 0, st.hour, st.minute),
+							myStatus = e.inviteStatus }
+					end
+				end
+			end
+		end
+	end
+	gc.events = list
+	gc.lastScan = GetTime()
+end
+
+-- the game calendar event for an EverCalendar raid night (same date + time, title starts with the raid name)
+function EVC.GameFind(ev)
+	local key, name = EvKey(ev), (ev.name or ""):lower()
+	local title = EVC.GameTitle(ev):lower()
+	for _, g in ipairs(gc.events) do
+		if g.key == key then
+			local t = g.title:lower()
+			if t == title or t:sub(1, #name) == name or (ev.code and t:find("(" .. ev.code:lower() .. ")", 1, true)) then return g end
+		end
+	end
+end
+
+-- what we know about an event's game calendar side: nil (not published) or { signups = n, read = bool }
+function EVC.GameInfo(ev)
+	if not EVC.GameAvailable() then return nil end
+	local g = EVC.GameFind(ev)
+	if not g then return nil end
+	local inv = gc.invites[ev.id]
+	local n = 0
+	if inv then for _, x in ipairs(inv.list) do if MAP[x.status] and x.mod ~= "CREATOR" then n = n + 1 end end end
+	return { g = g, signups = n, read = inv ~= nil, canEdit = inv and inv.canEdit }
+end
+
+-- ---------- reading signups (open each event in turn, quietly) ----------
+-- is the event the game has open really this raid night? (opening is slow, and the game can still be
+-- showing the previous event's data for a moment)
+local function OpenIs(evId)
+	local ev = EVC.EventById(evId)
+	if not ev then return false end
+	local ok, info = pcall(C_Calendar.GetEventInfo)
+	if not ok or type(info) ~= "table" then return true end -- can't tell; trust it
+	if AnySecret(info.title, info.time, info.startTime) then return false end
+	local t = info.time or info.startTime
+	if type(t) == "table" and AnySecret(t.year, t.month, t.monthDay, t.hour, t.minute) then return false end
+	if type(t) == "table" and t.year then
+		if Key(t.year, t.month, t.monthDay, t.hour, t.minute) ~= EvKey(ev) then return false end
+	end
+	if type(info.title) == "string" and info.title ~= "" then
+		local title, name = info.title:lower(), (ev.name or ""):lower()
+		if title ~= EVC.GameTitle(ev):lower() and title:sub(1, #name) ~= name
+			and not (ev.code and title:find("(" .. ev.code:lower() .. ")", 1, true)) then return false end
+	end
+	return true
+end
+
+-- partial = right after opening, when the game may not have the whole list yet: only add or
+-- update people then, never drop anyone; a full read a moment later settles removals
+local function ReadOpenEvent(partial)
+	local evId = gc.opening or gc.openId
+	if not evId then return end
+	if not OpenIs(evId) then return end
+	local okC, n = pcall(C_Calendar.GetNumInvites)
+	if not okC or Secret(n) or type(n) ~= "number" then return end
+	-- a guild event always lists at least its creator: 0 means the list hasn't loaded yet, so keep
+	-- what we had instead of making everyone vanish for a moment
+	if n == 0 then return end
+	local list = {}
+	for i = 1, n do
+		local okV, inv = pcall(C_Calendar.EventGetInvite, i)
+		if okV and type(inv) == "table" and inv.name and not AnySecret(inv.name, inv.inviteStatus, inv.modStatus, inv.classFilename, inv.inviteIsMine) then
+			local t
+			local okT, rt = pcall(C_Calendar.EventGetInviteResponseTime, i)
+			if okT and type(rt) == "table" and not AnySecret(rt.year, rt.month, rt.monthDay, rt.hour, rt.minute) and (rt.year or 0) > 2000 then
+				t = EVC.RealmEpoch(rt.year, rt.month, rt.monthDay, rt.hour or 0, rt.minute or 0)
+			end
+			list[#list + 1] = { index = i, name = EVC.Full(inv.name), class = inv.classFilename, status = inv.inviteStatus,
+				mine = inv.inviteIsMine, mod = inv.modStatus, t = t }
+		end
+	end
+	local old = gc.invites[evId]
+	if partial and old then
+		local have = {}
+		for _, x in ipairs(list) do have[EVC.Key(x.name)] = true end
+		for _, x in ipairs(old.list) do
+			if not have[EVC.Key(x.name)] then
+				local keep = EVC.Copy(x); keep.index = nil -- index unknown until the full read
+				list[#list + 1] = keep
+			end
+		end
+	end
+	local okE, canEdit = pcall(C_Calendar.EventCanEdit)
+	if okE and Secret(canEdit) then canEdit = false end
+	gc.invites[evId] = { list = list, t = GetTime(), canEdit = okE and canEdit or false }
+	EVC.Changed()
+end
+
+-- open the game event for a raid night (no click needed); cb() runs once it's open
+function EVC.GameOpen(ev, cb)
+	if not EVC.GameAvailable() or BlizzardCalendarOpen() then return false end
+	if gc.openId == ev.id and not gc.opening then
+		if cb then cb() end
+		return true
+	end
+	EVC.GameScan()
+	local g = EVC.GameFind(ev)
+	if not g then return false end
+	gc.opening = ev.id
+	gc.openCb = cb
+	local ok = pcall(C_Calendar.OpenEvent, g.offset, g.day, g.index)
+	if not ok then gc.opening = nil return false end
+	-- in case the open event never arrives
+	C_Timer.After(4, function() if gc.opening == ev.id then gc.opening = nil end end)
+	return true
+end
+
+local function OnOpened()
+	if not gc.opening then return end
+	gc.openId = gc.opening
+	ReadOpenEvent(true)
+	gc.opening = nil
+	local id = gc.openId
+	C_Timer.After(2, function() if gc.openId == id and not gc.opening then ReadOpenEvent() end end)
+	local cb = gc.openCb
+	gc.openCb = nil
+	if cb then pcall(cb) end
+end
+
+-- background: read every published raid in the next 2 weeks, one at a time
+local function Pump()
+	if not EVC.GameAvailable() or BlizzardCalendarOpen() or gc.opening then return end
+	if InCombatLockdown and InCombatLockdown() then return end -- calendar data can come back secret in combat
+	-- keep the raid you're looking at open, so Accept can sign you up on the game calendar
+	local view = EVC.viewEvent
+	local panel = EVC.panels and EVC.panels.detail
+	if view and panel and panel:IsVisible() then
+		if gc.openId ~= view.id then EVC.GameOpen(view) end
+		return
+	end
+	local ev = table.remove(gc.queue, 1)
+	if ev then EVC.GameOpen(ev) end
+end
+
+function EVC.GameRefresh()
+	if not EVC.GameAvailable() then return end
+	if InCombatLockdown and InCombatLockdown() then return end
+	pcall(C_Calendar.OpenCalendar)
+	EVC.GameScan()
+	gc.queue = {}
+	local now = EVC.Now()
+	for _, ev in ipairs(EVC.Events(now - 6 * 3600, now + 14 * EVC.DAY)) do
+		if EVC.GameFind(ev) then gc.queue[#gc.queue + 1] = ev end
+	end
+	EVC.Changed()
+end
+
+-- ---------- signups from the game calendar, for the roster ----------
+-- returns { pl = signup } of game-calendar answers, merged by Data.RosterFor
+function EVC.GameSignups(ev)
+	if EVC.demo then return nil end
+	local inv = gc.invites[ev.id]
+	if not inv then return nil end
+	local out = {}
+	for _, x in ipairs(inv.list) do
+		local st = MAP[x.status]
+		-- the officer who published an event is put on it automatically by the game; that isn't a signup
+		if x.mod == "CREATOR" then st = nil end
+		if st and x.name then out[#out + 1] = { ch = x.name, cl = x.class, st = st, t = x.t, game = x.status } end
+	end
+	return out
+end
+
+-- your own game calendar status on an event, if a leader set it: "C" Confirmed, "S" Standby, else ""
+function EVC.GameMyStatus(ev)
+	if EVC.demo or not EVC.GameAvailable() then return "" end
+	local inv = gc.invites[ev.id]
+	for _, x in ipairs(inv and inv.list or {}) do
+		if x.mine then return x.status == S.CONFIRMED and "C" or x.status == S.STANDBY and "S" or "" end
+	end
+	return ""
+end
+
+-- ---------- writes (each must run straight from a click) ----------
+-- after you Accept / Tentative / Decline in EverCalendar: same answer on the game calendar
+function EVC.GameSignUp(ev, status)
+	if not EVC.GameAvailable() then return false end
+	if BlizzardCalendarOpen() then
+		EVC.Print("saved in EverCalendar. Close the game's calendar window to update the game calendar too.")
+		return false
+	end
+	if gc.openId ~= ev.id or gc.opening then
+		EVC.Print("saved in EverCalendar. The game calendar was still loading - click again to update it there too.")
+		EVC.GameOpen(ev)
+		return false
+	end
+	-- the officer who created the event can't "sign up" to it; set their own status directly instead
+	local inv = gc.invites[ev.id]
+	local mine
+	for _, x in ipairs(inv and inv.list or {}) do if x.mine then mine = x end end
+	local ok
+	if mine and mine.mod == "CREATOR" and mine.index then
+		local want = status == "A" and S.CONFIRMED or status == "T" and S.TENTATIVE or S.DECLINED
+		ok = pcall(C_Calendar.EventSetInviteStatus, mine.index, want)
+	else
+		local fn = status == "A" and C_Calendar.EventSignUp or status == "T" and C_Calendar.EventTentative or status == "D" and C_Calendar.EventDecline
+		if not fn then return false end
+		ok = pcall(fn)
+	end
+	-- read it back a moment later
+	C_Timer.After(2.5, function() if gc.openId == ev.id then ReadOpenEvent() end end)
+	return ok
+end
+
+-- raid nights in the next 2 weeks that aren't on the game calendar yet
+function EVC.GameUnpublished()
+	local list = {}
+	if not EVC.GameAvailable() then return list end
+	local now = EVC.Now()
+	for _, ev in ipairs(EVC.Events(now, now + 14 * EVC.DAY)) do
+		if not ev.cancelled and ev.start > now + 600 and not EVC.GameFind(ev) then list[#list + 1] = ev end
+	end
+	return list
+end
+
+local function Create(ev)
+	local r = EVC.RealmDate(ev.start)
+	local calls = {
+		{ "CreateGuildSignUpEvent" },
+		{ "EventSetTitle", EVC.GameTitle(ev) },
+		{ "EventSetDescription", GameDescription(ev) },
+		{ "EventSetType", (Enum and Enum.CalendarEventType and Enum.CalendarEventType.Other) or 4 },
+		{ "EventSetDate", r.month, r.day, r.year },
+		{ "EventSetTime", r.hour, r.min },
+		{ "AddEvent" },
+	}
+	for _, c in ipairs(calls) do
+		local fn = C_Calendar[c[1]]
+		if not fn then return false, "missing " .. c[1] end
+		local ok, err = pcall(fn, select(2, unpack(c)))
+		if not ok then return false, c[1] .. ": " .. tostring(err) end
+	end
+	return true
+end
+
+-- officer click: publish the next unpublished raid night (the game takes one new event per click)
+function EVC.GamePublish()
+	if not EVC.GameAvailable() then EVC.Print("the game calendar isn't available.") return end
+	if not EVC.CanRunNights() then EVC.Print("only officers and Raid Leaders can publish events to the game calendar.") return end
+	EVC.GameScan()
+	local list = EVC.GameUnpublished()
+	if #list == 0 then EVC.Print("every raid in the next 2 weeks is already on the game calendar.") return end
+	pcall(C_Calendar.CloseEvent)
+	gc.openId = nil
+	local ev = list[1]
+	local ok, err = Create(ev)
+	if not ok then EVC.Print("|cffff6060couldn't publish: " .. tostring(err) .. "|r") return end
+	gc.publishing = ev.id
+	EVC.Changed()
+	C_Timer.After(3, function()
+		gc.publishing = nil
+		EVC.GameScan()
+		local left = #EVC.GameUnpublished()
+		if EVC.GameFind(ev) then
+			EVC.Print(string.format("published %s %s to the game calendar.%s", ev.name, EVC.FmtDay(ev.start),
+				left > 0 and string.format(" %d more to go - click Publish again.", left) or " All raids for the next 2 weeks are on it."))
+		else
+			EVC.Print("|cffff6060it didn't appear on the game calendar.|r Check that your rank may create guild events (guild settings).")
+		end
+		EVC.GameRefresh()
+	end)
+end
+
+-- raid leader click: Confirmed for everyone placed in the raid, Standby for the bench
+function EVC.GamePostRoster(ev)
+	if not EVC.GameAvailable() then return end
+	if BlizzardCalendarOpen() then
+		EVC.Print("close the game's calendar window first, then click Post to Calendar again.")
+		return
+	end
+	if gc.openId ~= ev.id or gc.opening then
+		EVC.Print("still loading this raid from the game calendar - try again in a moment.")
+		EVC.GameOpen(ev)
+		return
+	end
+	local inv = gc.invites[ev.id]
+	if not inv then return end
+	local okE, canEdit = pcall(C_Calendar.EventCanEdit)
+	if okE and not Secret(canEdit) then inv.canEdit = canEdit and true or false end
+	if not inv.canEdit then EVC.Print("the game says you can't edit this calendar event (needs guild calendar permission, or being its creator or a moderator).") return end
+	local r = EVC.RosterFor(ev)
+	local byName = {}
+	for _, x in ipairs(inv.list) do byName[EVC.Key(x.name)] = x end
+	local set, missing, errs = 0, 0, 0
+	local function apply(p, want)
+		local x = p.ch and byName[EVC.Key(p.ch)]
+		if not x then missing = missing + 1 return end
+		if not x.index then return end
+		if MAP[x.status] ~= "A" or x.status == want then return end -- leave tentative / declined alone
+		local ok = pcall(C_Calendar.EventSetInviteStatus, x.index, want)
+		if ok then set = set + 1 else errs = errs + 1 end
+	end
+	for _, R in ipairs(EVC.ROLES) do for _, p in ipairs(r.raid[R]) do apply(p, S.CONFIRMED) end end
+	for _, p in ipairs(r.bench) do apply(p, S.STANDBY) end
+	EVC.Print(string.format("updating %d game calendar signup%s (raid = Confirmed, bench = Standby)%s...", set, set == 1 and "" or "s",
+		missing > 0 and string.format("; %d signed up only in EverCalendar, so they're not on the game event", missing) or ""))
+	C_Timer.After(3, function()
+		if gc.openId ~= ev.id then return end
+		ReadOpenEvent()
+		local inv2 = gc.invites[ev.id]
+		local okCount = 0
+		local now = {}
+		for _, x in ipairs(inv2 and inv2.list or {}) do now[EVC.Key(x.name)] = x.status end
+		for _, R in ipairs(EVC.ROLES) do for _, p in ipairs(r.raid[R]) do if now[EVC.Key(p.ch or "")] == S.CONFIRMED then okCount = okCount + 1 end end end
+		for _, p in ipairs(r.bench) do if now[EVC.Key(p.ch or "")] == S.STANDBY then okCount = okCount + 1 end end
+		EVC.Print(string.format("game calendar now shows %d of them correctly.%s", okCount,
+			(set > 1 and okCount <= 1) and " The game may only take one change per click - click again to continue." or ""))
+	end)
+end
+
+-- officer click when cancelling a raid: try to delete its game calendar event
+function EVC.GameDelete(ev)
+	if not EVC.GameAvailable() then return end
+	EVC.GameScan()
+	local g = EVC.GameFind(ev)
+	if not g then return end
+	local sel = C_Calendar.ContextMenuSelectEvent
+	local rem = C_Calendar.ContextMenuEventRemove
+	if not (sel and rem) then
+		EVC.Print("please delete \"" .. g.title .. "\" in the game calendar too.")
+		return
+	end
+	pcall(sel, g.offset, g.day, g.index)
+	local ok, err = pcall(rem)
+	C_Timer.After(3, function()
+		EVC.GameScan()
+		if EVC.GameFind(ev) then
+			EVC.Print("couldn't remove it from the game calendar" .. (ok and "" or (": " .. tostring(err))) .. " - please delete \"" .. g.title .. "\" there by hand.")
+		else
+			EVC.Print("removed it from the game calendar too.")
+		end
+		EVC.Changed()
+	end)
+end
+
+-- ---------- startup ----------
+function EVC.GameInit()
+	if not C_Calendar then return end
+	local f = CreateFrame("Frame")
+	for _, e in ipairs({ "CALENDAR_OPEN_EVENT", "CALENDAR_UPDATE_EVENT_LIST", "CALENDAR_UPDATE_INVITE_LIST", "CALENDAR_CLOSE_EVENT" }) do
+		pcall(f.RegisterEvent, f, e)
+	end
+	f:SetScript("OnEvent", function(_, event)
+		if EVC.demo then return end
+		if event == "CALENDAR_OPEN_EVENT" then
+			if gc.opening then
+				OnOpened()
+			elseif gc.refreshing then
+				-- we reopened the same raid to fetch its latest signups; it stays usable throughout
+				gc.refreshing = nil
+				ReadOpenEvent(true)
+				local id = gc.openId
+				C_Timer.After(2, function() if gc.openId == id and not gc.opening then ReadOpenEvent() end end)
+			else
+				gc.openId = nil -- the player opened something in the game's calendar window
+			end
+		elseif event == "CALENDAR_UPDATE_INVITE_LIST" then
+			if gc.openId and not gc.opening then ReadOpenEvent() end
+		elseif event == "CALENDAR_CLOSE_EVENT" then
+			gc.openId = nil
+		elseif event == "CALENDAR_UPDATE_EVENT_LIST" then
+			if GetTime() - gc.lastScan > 2 then EVC.GameScan(); EVC.Changed() end
+		end
+	end)
+	C_Timer.After(15, function() if EVC.rosterReady then EVC.GameRefresh() end end)
+	if C_Timer.NewTicker then
+		C_Timer.NewTicker(1.5, Pump)
+		C_Timer.NewTicker(300, function() if EVC.rosterReady then EVC.GameRefresh() end end)
+		-- while the EverCalendar window is open, re-read the game calendar every 30 s so new signups
+		-- made there show up without closing and reopening the window
+		C_Timer.NewTicker(30, function()
+			if not (EVC.rosterReady and EverCalendarFrame and EverCalendarFrame:IsShown()) then return end
+			if gc.opening or gc.publishing then return end
+			EVC.GameRefresh()
+			-- refetch the raid you're viewing in place, so its buttons keep working meanwhile
+			local view = EVC.viewEvent
+			if gc.openId and view and gc.openId == view.id and not BlizzardCalendarOpen() then
+				local g = EVC.GameFind(view)
+				if g then
+					gc.refreshing = view.id
+					pcall(C_Calendar.OpenEvent, g.offset, g.day, g.index)
+					C_Timer.After(4, function() gc.refreshing = nil end)
+				end
+			end
+		end)
+	end
+end
+
+-- /evc calstatus: what the addon knows about the raid you're viewing on the game calendar
+function EVC.GameStatusReport()
+	local ev = EVC.viewEvent
+	if not ev then EVC.Print("open a raid in EverCalendar first.") return end
+	EVC.GameScan()
+	local g = EVC.GameFind(ev)
+	EVC.Print(string.format("%s %s: on game calendar: %s, open now: %s, opening: %s", ev.name, EVC.FmtDay(ev.start),
+		g and ("yes (\"" .. g.title .. "\" " .. g.key .. ")") or ("no, looking for " .. EvKey(ev)), tostring(gc.openId == ev.id), tostring(gc.opening)))
+	local inv = gc.invites[ev.id]
+	if inv then
+		local t = {}
+		for _, x in ipairs(inv.list) do t[#t + 1] = EVC.Short(x.name) .. "=" .. tostring(x.status) .. (x.mod and x.mod ~= "" and ("/" .. x.mod) or "") .. (x.mine and "*" or "") end
+		EVC.Print(string.format("read %ds ago, can edit: %s, signups: %s", math.floor(GetTime() - inv.t), tostring(inv.canEdit), table.concat(t, ", ")))
+	else
+		EVC.Print("signups not read yet.")
+	end
+	if gc.openId then
+		local ok, info = pcall(C_Calendar.GetEventInfo)
+		if ok and type(info) == "table" then
+			local tm = info.time or info.startTime or {}
+			EVC.Print(string.format("game has open: \"%s\" %s/%s %s:%s, matches: %s", tostring(info.title), tostring(tm.month), tostring(tm.monthDay),
+				tostring(tm.hour), tostring(tm.minute), tostring(OpenIs(gc.openId))))
+		end
+		local okE, ce = pcall(C_Calendar.EventCanEdit)
+		EVC.Print("EventCanEdit now: " .. tostring(okE and ce))
+	end
+end
