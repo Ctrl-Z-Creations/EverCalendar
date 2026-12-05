@@ -626,6 +626,42 @@ function EVC.RuleEndDays(rule)
 	return EVC.DaysFromCivil(tonumber(y), tonumber(m), tonumber(d))
 end
 
+-- a weekly event's first day: rule.first = "YYYYMMDD" (saved by the schedule form since v0.4.1); no nights
+-- before it. Older weekly events have none: their creation day is read from the rule id ("r" + low 24 bits of
+-- the creation time in hex + 2 random hex digits, so it's only right for ~194 days) and kept in the store's
+-- local firstGuess table, so the guess is made once while it's still right. Demo rules ("rdemo1") don't match.
+function EVC.RuleStartKey(rule)
+	if type(rule) ~= "table" or rule.date then return nil end
+	if type(rule.first) == "string" and rule.first:match("^%d%d%d%d%d%d%d%d$") then return rule.first end
+	if EVC.demo then return nil end
+	local s = EVC.Store()
+	if s and type(s.firstGuess) == "table" and s.firstGuess[rule.id] then return s.firstGuess[rule.id] end
+	local hex = type(rule.id) == "string" and rule.id:match("^r(%x+)%x%x$")
+	local low = hex and tonumber(hex, 16)
+	if not low or low >= 16777216 then return nil end
+	local now = EVC.Now()
+	local r = EVC.RealmDate(now - ((now % 16777216 - low) % 16777216))
+	local key = EVC.DateKey(r.year, r.month, r.day)
+	if s then s.firstGuess = type(s.firstGuess) == "table" and s.firstGuess or {}; s.firstGuess[rule.id] = key end
+	return key
+end
+
+function EVC.RuleStartDays(rule)
+	local k = EVC.RuleStartKey(rule)
+	if not k then return nil end
+	return EVC.DaysFromCivil(tonumber(k:sub(1, 4)), tonumber(k:sub(5, 6)), tonumber(k:sub(7, 8)))
+end
+
+-- the first night of weekday wd on or after day number z (today when z is nil) that hasn't ended yet
+function EVC.NextNightKey(wd, hr, mi, len, z)
+	local today = EVC.RealmDate(EVC.Now()).days
+	z = math.max(z or today, today)
+	z = z + (((wd or 1) - EVC.WeekdayOfDays(z)) % 7)
+	local y, m, d = EVC.CivilFromDays(z)
+	if EVC.RealmEpoch(y, m, d, hr or 20, mi or 0) + (len or 180) * 60 < EVC.Now() then y, m, d = EVC.CivilFromDays(z + 7) end
+	return EVC.DateKey(y, m, d)
+end
+
 -- Hidden events (on = false: a one-time draft, or a weekly event paused before pausing was replaced
 -- by End Event) add no new nights, but nights that already started and nights already posted to
 -- the game calendar stay visible (cancel those if they're off).
@@ -651,7 +687,10 @@ function EVC.Events(fromT, toT)
 			local now = EVC.Now()
 			local lastT = math.min(toT, now + weeks * EVC.WEEK)
 			local first = EVC.RealmDate(fromT)
-			local z = first.days + ((rule.wd - first.wday) % 7)
+			local base, bwd = first.days, first.wday
+			local startZ = EVC.RuleStartDays(rule) -- no nights before the weekly event's start date
+			if startZ and startZ > base then base, bwd = startZ, EVC.WeekdayOfDays(startZ) end
+			local z = base + ((rule.wd - bwd) % 7)
 			local endZ = EVC.RuleEndDays(rule)
 			while true do
 				if endZ and z > endZ then break end -- ended: no nights after its last day
@@ -690,8 +729,9 @@ function EVC.EventById(evId)
 	if not rule then return nil end
 	local tpl = EVC.Template(rule.tpl)
 	if not tpl then return nil end
-	local endZ = EVC.RuleEndDays(rule)
-	if endZ and EVC.DaysFromCivil(tonumber(dk:sub(1, 4)), tonumber(dk:sub(5, 6)), tonumber(dk:sub(7, 8))) > endZ then return nil end
+	local endZ, startZ = EVC.RuleEndDays(rule), EVC.RuleStartDays(rule)
+	local dz = EVC.DaysFromCivil(tonumber(dk:sub(1, 4)), tonumber(dk:sub(5, 6)), tonumber(dk:sub(7, 8)))
+	if (endZ and dz > endZ) or (startZ and dz < startZ) then return nil end
 	return BuildEvent(rule, tpl, tonumber(dk:sub(1, 4)), tonumber(dk:sub(5, 6)), tonumber(dk:sub(7, 8)))
 end
 

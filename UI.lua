@@ -1252,7 +1252,7 @@ local NEED_TX = { 1, 0.86, 0.35 }
 local LS = "Interface\\Glues\\LoadingScreens\\LoadScreen"
 local EJL = "Interface\\EncounterJournal\\UI-EJ-LOREBG-"
 local EJB = "Interface\\EncounterJournal\\UI-EJ-BACKGROUND-"
-local LSZ = { 4 / 3, 0.55, 0.66, 0.70 }  -- classic loading screen: aspect, zoom, center x, center y
+local LSZ = { 4 / 3, 0.55, 0.66, 0.70, 0.75 }  -- classic loading screen: aspect, zoom, center x, center y, art height (4:3 art fills only the top 3/4 of its texture)
 local LSW = { 2, 0.80, 0.55, 0.50 }      -- newer widescreen loading screen (no logo band)
 local EJZ = { 1, 0.60, 0.40, 0.35 }      -- journal painting (art sits in the upper-left of its texture)
 local TOAST = { 2, 1, 0.62, 0.45 }       -- battleground toast painting
@@ -1312,8 +1312,8 @@ local function EventArt(ev)
 	if t then return t[1], t[2] end
 end
 -- crop a painting to fill w x h without stretching (like CSS cover); ta = texture width / height
-local function CoverCrop(tex, w, h, ta, cx, cy, zoom)
-	ta = ta or 2
+local function CoverCrop(tex, w, h, ta, cx, cy, zoom, vmax)
+	ta, vmax = ta or 2, vmax or 1
 	local ra = w / math.max(1, h)
 	local us, vs = 1, 1
 	if ra > ta then vs = ta / ra else us = ra / ta end
@@ -1321,12 +1321,12 @@ local function CoverCrop(tex, w, h, ta, cx, cy, zoom)
 	cx, cy = cx or 0.5, cy or 0.5
 	local u0 = math.max(0, math.min(1 - us, cx - us / 2))
 	local v0 = math.max(0, math.min(1 - vs, cy - vs / 2))
-	tex:SetTexCoord(u0, u0 + us, v0, v0 + vs)
+	tex:SetTexCoord(u0, u0 + us, v0 * vmax, (v0 + vs) * vmax)
 end
 local function SetPainting(tex, ev, w, h, maxA)
 	local file, a = EventArt(ev)
 	if not file or not pcall(tex.SetTexture, tex, file) or not tex:GetTexture() then tex:Hide() return end
-	CoverCrop(tex, w, h, a[1], a[3], a[4], a[2])
+	CoverCrop(tex, w, h, a[1], a[3], a[4], a[2], a[5])
 	-- fades in from the left by its own transparency, so there's no visible box edge
 	if not pcall(function() tex:SetGradient("HORIZONTAL", CreateColor(1, 1, 1, 0), CreateColor(1, 1, 1, maxA)) end) then
 		tex:SetAlpha(maxA * 0.6)
@@ -2629,7 +2629,18 @@ local function BuildDetail(p)
 		local cancelling = not ev.cancelled
 		EVC.EditEvent(ev, { cancel = cancelling })
 		if cancelling and EVC.GameDelete then EVC.GameDelete(ev) end
-	end, "Cancel this one night (signups are kept). Also removes it from the game calendar. Click again to restore it.")
+	end)
+	-- the tooltip follows the button: Cancel Event, or Restore Event on a cancelled night
+	Tip(p.cancelBtn, function(tt)
+		if EVC.viewEvent and EVC.viewEvent.cancelled then
+			tt:AddLine("Restore Event")
+			tt:AddLine("Puts this night back on. Signups from before the cancel are still here.", 1, 1, 1, true)
+			tt:AddLine("It isn't put back on the game calendar: publish it again from the Upcoming tab if you want it there.", 1, 0.82, 0, true)
+		else
+			tt:AddLine("Cancel Event")
+			tt:AddLine("Cancel this one night (signups are kept). Also removes it from the game calendar. Click again to restore it.", 1, 1, 1, true)
+		end
+	end)
 	act("delBtn", "Delete Event", 130, function(self)
 		local ev = EVC.viewEvent
 		if not (ev and ev.rule and ev.rule.date) then return end
@@ -3373,6 +3384,7 @@ function EVC.NewScheduleEntry(dateKey)
 	end
 	f.sel = { id = "r" .. string.format("%x%02x", EVC.Now() % 16777216, math.random(0, 255)), tpl = first and first.id,
 		wd = wd, hr = 20, mi = 0, weeks = 4, on = true, isNew = true, date = dateKey }
+	if not dateKey then f.sel.first = EVC.NextNightKey(wd, 20, 0, first and first.len) end
 	f.draft = nil
 end
 
@@ -3457,6 +3469,12 @@ local function BuildRules(f)
 			f.draft.wd = EVC.WeekdayOfDays(EVC.DaysFromCivil(tonumber(v:sub(1, 4)), tonumber(v:sub(5, 6)), tonumber(v:sub(7, 8))))
 		else
 			f.draft.wd = v
+			-- the start date moves to the next day that's on the new weekday
+			local fk = f.draft.first
+			if fk then
+				local z = EVC.DaysFromCivil(tonumber(fk:sub(1, 4)), tonumber(fk:sub(5, 6)), tonumber(fk:sub(7, 8)))
+				f.draft.first = EVC.DateKey(EVC.CivilFromDays(z + ((v - EVC.WeekdayOfDays(z)) % 7)))
+			end
 		end
 	end)
 	pick("hourBtn", 16, -96, 80, "Start (server time)", function()
@@ -3489,6 +3507,23 @@ local function BuildRules(f)
 		for w = 2, 8 do e[#e + 1] = { text = w .. " weeks", value = w, checked = f.draft.weeks == w } end
 		return e
 	end, function(v) f.draft.weeks = v end)
+	-- weekly only: the first night (no nights before it on any screen)
+	pick("startBtn", 390, -146, 150, "Starts", function()
+		local e, d = {}, f.draft
+		local today = EVC.RealmDate(EVC.Now()).days
+		local cur = d.first and EVC.DaysFromCivil(tonumber(d.first:sub(1, 4)), tonumber(d.first:sub(5, 6)), tonumber(d.first:sub(7, 8)))
+		local z0 = today - 84
+		if cur and cur < z0 then z0 = cur end
+		z0 = z0 + (((d.wd or 1) - EVC.WeekdayOfDays(z0)) % 7)
+		local seen = false
+		for z = z0, today + 84, 7 do
+			local dk = EVC.DateKey(EVC.CivilFromDays(z))
+			if dk == d.first then seen = true end
+			e[#e + 1] = { text = DateText(dk) .. (z == today and "  (today)" or ""), value = dk, checked = d.first == dk }
+		end
+		if d.first and not seen then table.insert(e, 1, { text = DateText(d.first), value = d.first, checked = true }) end
+		return e
+	end, function(v) f.draft.first = v; f.draft.firstGuess = nil end)
 	f.slotLabelTxt = Label(form, "Role slots", 16, -196)
 	f.slotMode = FilterButton(form, "", 300, 22)
 	f.slotMode:SetPoint("TOPLEFT", 90, -192)
@@ -3551,7 +3586,7 @@ local function BuildRules(f)
 	-- has an empty slot area, so only the upper rows need to move.
 	local UPPER = { { "hourBtnLabel", 16, -96 }, { "hourBtn", 16, -112 }, { "minBtnLabel", 102, -96 }, { "minBtn", 102, -112 },
 		{ "ampm", 178, -112 }, { "serverNow", 238, -118 }, { "lenBtnLabel", 16, -146 }, { "lenBtn", 16, -162 },
-		{ "weeksBtnLabel", 230, -146 }, { "weeksBtn", 230, -162 } }
+		{ "weeksBtnLabel", 230, -146 }, { "weeksBtn", 230, -162 }, { "startBtnLabel", 390, -146 }, { "startBtn", 390, -162 } }
 	local LOWER = { { "slotLabelTxt", 16, -196 }, { "slotMode", 90, -192 }, { "leaderBtnLabel", 16, -256 }, { "leaderBtn", 16, -272 },
 		{ "zoneBtnLabel", 260, -256 }, { "zoneBtn", 260, -272 }, { "active", 16, -310 } }
 	local BOTTOM = { { "notesLabel", 16, -342 }, { "notes", 16, -358 }, { "preview", 16, -432 } }
@@ -3572,7 +3607,7 @@ local function BuildRules(f)
 		local lead = (type(d.leader) == "string" and d.leader ~= "") and d.leader or false
 		local fields = { tpl = d.tpl, wd = d.wd, hr = d.hr, mi = d.mi, len = d.len or false, weeks = d.weeks or 4, date = d.date or false,
 			t = d.t and EVC.Copy(d.t) or false, on = d.on ~= false, leader = lead, del = false, zone = d.zone or false,
-			note = EVC.CleanNote(f.notes:GetValue()) }
+			note = EVC.CleanNote(f.notes:GetValue()), first = (not d.date and d.first) or false }
 		fields.title = (EVC.TypeOf(EVC.Template(d.tpl)) == "social" and EVC.CleanTitle(f.titleBox:GetText())) or false
 		local r = EVC.Write("rule", d.id, fields)
 		-- one-time event: the name set here wins over one set earlier from Edit Event
@@ -3681,6 +3716,12 @@ local function RefreshRules(f)
 		if f.draft.date == false then f.draft.date = nil end
 		if f.draft.t == false then f.draft.t = nil end
 		if f.draft.zone == false then f.draft.zone = nil end
+		if f.draft.first == false then f.draft.first = nil end
+		if not f.draft.date and not f.draft.first then
+			-- saved before start dates existed: show the estimated one (from when it was created)
+			f.draft.first = EVC.RuleStartKey(f.sel) or EVC.NextNightKey(f.draft.wd, f.draft.hr, f.draft.mi)
+			f.draft.firstGuess = true
+		end
 		f.notes:SetValue(type(f.sel.note) == "string" and f.sel.note or "")
 		f.titleBox:SetText(type(f.sel.title) == "string" and f.sel.title or ""); f.titleBox:ClearFocus(); f.titleBox.Hint()
 	end
@@ -3693,6 +3734,9 @@ local function RefreshRules(f)
 	f.dayBtnLabel:SetText(once and "Date" or "Day")
 	f.weeksBtn:SetShown(not once)
 	f.weeksBtnLabel:SetShown(not once)
+	f.startBtn:SetShown(not once)
+	f.startBtnLabel:SetShown(not once)
+	if d.first then f.startBtn.text:SetText(DateText(d.first)) end
 	local kind = f.KindOf(d)
 	f.kindBtn.text:SetText("|T" .. EVC.TYPE_ICON[kind] .. ":14:14|t " .. EVC.TYPE_NAME[kind])
 	f.tplBtn.text:SetText(tpl and tpl.name or "Pick an event")
@@ -3737,15 +3781,15 @@ local function RefreshRules(f)
 		if once then
 			start = EVC.RealmEpoch(tonumber(d.date:sub(1, 4)), tonumber(d.date:sub(5, 6)), tonumber(d.date:sub(7, 8)), hr, d.mi or 0)
 		else
-			local z = first.days + (((d.wd or 1) - first.wday) % 7)
-			local y, m, dd = EVC.CivilFromDays(z)
-			start = EVC.RealmEpoch(y, m, dd, hr, d.mi or 0)
-			if start + (d.len or tpl.len or 180) * 60 < now then start = start + EVC.WEEK end
+			local fz = d.first and EVC.DaysFromCivil(tonumber(d.first:sub(1, 4)), tonumber(d.first:sub(5, 6)), tonumber(d.first:sub(7, 8)))
+			local nk = EVC.NextNightKey(d.wd, hr, d.mi, d.len or tpl.len, fz)
+			start = EVC.RealmEpoch(tonumber(nk:sub(1, 4)), tonumber(nk:sub(5, 6)), tonumber(nk:sub(7, 8)), hr, d.mi or 0)
 		end
 		local other = EVC.OtherClock(start)
 		preview = (once and "When: " or "Next: ") .. EVC.FmtDayLong(start) .. " at " .. EVC.FmtTime(start) .. " " .. EVC.TimeLabel() ..
 			(other and (" (" .. other .. ")") or "") .. "."
 		if once and start < now then preview = preview .. "  |cffff9933That's in the past.|r" end
+		if not once and d.firstGuess and officer and not d.isNew then preview = preview .. "\n|cffff9933Start date estimated from when this event was created - Save to keep it.|r" end
 	end
 	local ended = not once and ((type(d.last) == "string" and d.last) or (d.on == false and "paused"))
 	if ended == "paused" then
@@ -3757,7 +3801,7 @@ local function RefreshRules(f)
 		preview = preview .. "\n|cffff9933Draft:|r hidden from everyone until you click Show. Once it has started or is on the game calendar, it stays visible."
 	end
 	f.preview:SetText(preview .. (officer and "" or "\n|cffff9933Only officers and Raid Leaders can change the schedule.|r"))
-	for _, k in ipairs({ "kindBtn", "tplBtn", "dayBtn", "hourBtn", "minBtn", "ampm", "lenBtn", "weeksBtn", "slotMode", "active", "zoneBtn", "leaderBtn" }) do f[k]:SetEnabledLook(officer) end
+	for _, k in ipairs({ "kindBtn", "tplBtn", "dayBtn", "hourBtn", "minBtn", "ampm", "lenBtn", "weeksBtn", "startBtn", "slotMode", "active", "zoneBtn", "leaderBtn" }) do f[k]:SetEnabledLook(officer) end
 	f.notes:SetEnabled(officer)
 	f.save:SetShown(officer)
 	f.del:SetShown(officer and not d.isNew)
