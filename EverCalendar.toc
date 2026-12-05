@@ -6,6 +6,8 @@
 ## IconTexture: Interface\AddOns\EverCalendar\Art\minimap-scroll
 ## X-Author-Team: Ctrl+Z Creations
 ## X-Website: https://github.com/Ctrl-Z-Creations/EverCalendar
+## X-Curse-Project-ID: 1852460
+## X-Wago-ID: jK8W546y
 ## SavedVariables: EverCalendarDB
 
 Libs\LibStub\LibStub.lua
