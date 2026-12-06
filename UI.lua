@@ -3708,15 +3708,27 @@ local function BuildRules(f)
 				if ev.ruleId == d.id and not ev.moved and not ev.cancelled and EVC.GameInfo(ev) then posted[#posted + 1] = ev end
 			end
 			if #posted > 0 then
-				-- only some players can remove a game event (its creator, the Guild Master...): ask the game
-				local mine, theirs = {}, {}
+				-- v0.5.2: a time change on the same day (or a one-time event's new date) can move the open game
+				-- event in place for its creator, and everyone signed up there stays. The rest: only some players
+				-- can remove a game event (its creator, the Guild Master...): ask the game
+				local movable = old.wd == d.wd and (((old.date or false) == (d.date or false)) or (type(d.date) == "string" and type(old.date) == "string"))
+				local mine, theirs, moves = {}, {}, {}
 				for _, ev in ipairs(posted) do
-					local canRemove, creator = EVC.GameEditInfo(ev)
-					if canRemove == false then theirs[#theirs + 1] = { ev = ev, by = creator } else mine[#mine + 1] = ev end
+					local ns
+					if movable then
+						local dk = type(d.date) == "string" and d.date or ev.dateKey
+						ns = EVC.RealmEpoch(tonumber(dk:sub(1, 4)), tonumber(dk:sub(5, 6)), tonumber(dk:sub(7, 8)), d.hr or 20, d.mi or 0)
+					end
+					if ns and EVC.GameCanMove and EVC.GameCanMove(ev) then
+						moves[#moves + 1] = { ev = ev, start = ns }
+					else
+						local canRemove, creator = EVC.GameEditInfo(ev)
+						if canRemove == false then theirs[#theirs + 1] = { ev = ev, by = creator } else mine[#mine + 1] = ev end
+					end
 				end
-				if not (f.moveArmed and f.moveArmed > GetTime()) then
+				if (#mine > 0 or #theirs > 0) and not (f.moveArmed and f.moveArmed > GetTime()) then
 					f.moveArmed = GetTime() + 10
-					local n = #posted
+					local n = #mine + #theirs
 					EVC.Print(string.format("|cffffd200%s on the game calendar at the old time.|r Click Save again to save anyway.",
 						n == 1 and "This event is" or (n .. " nights of this event are")))
 					if #mine > 0 then EVC.Print("  Saving takes " .. (#mine == 1 and "it" or #mine .. " of them") .. " off the game calendar (anyone who signed up there stays in EverCalendar); post again with Post to Calendar.") end
@@ -3726,6 +3738,7 @@ local function BuildRules(f)
 					return
 				end
 				f.moveArmed = nil
+				for _, x in ipairs(moves) do if not EVC.GameMove(x.ev, x.start) then EVC.GameFollowMove(x.ev, x.start) end end
 				for _, ev in ipairs(mine) do EVC.GameDelete(ev) end
 				for _, x in ipairs(theirs) do
 					local kept = EVC.GameKeepSignups(x.ev)
@@ -5072,11 +5085,8 @@ function EVC.EditEventPop(ev)
 				local nt = EVC.CleanTitle(P.name:GetText())
 				if (nt or nil) == (e.baseTitle or nil) then fields.title = false else fields.title = nt or "" end
 			end
-			-- moved? the game calendar copy is now on the wrong day: remove it (this click) so it can be republished
-			if start ~= e.start and EVC.GameInfo and EVC.GameInfo(e) and EVC.GameDelete then
-				EVC.GameDelete(e)
-				EVC.Print("moved - post it to the game calendar again with Post to Calendar. Anyone who signed up only on the game calendar stays in the roster, but needs to sign up there again.")
-			end
+			-- moved? move the game calendar copy too (in place if you can edit it, else remove it so it can be reposted)
+			if start ~= e.start and EVC.GameInfo and EVC.GameInfo(e) then EVC.GameFollowMove(e, start) end
 			EVC.EditEvent(e, fields)
 			P:Hide()
 		end)
@@ -5084,7 +5094,7 @@ function EVC.EditEventPop(ev)
 		P.reset:SetPoint("LEFT", save, "RIGHT", 8, 0)
 		P.reset:SetScript("OnClick", function()
 			local e = P.ev
-			if e.moved and EVC.GameInfo and EVC.GameInfo(e) and EVC.GameDelete then EVC.GameDelete(e) end
+			if e.moved and EVC.GameInfo and EVC.GameInfo(e) then EVC.GameFollowMove(e, e.baseStart) end
 			EVC.EditEvent(e, { mv = false, zone = false })
 			P:Hide()
 		end)
@@ -5129,7 +5139,18 @@ function EVC.EditEventPopRefresh()
 	local fake = { start = start, finish = start + d.len * 60, len = d.len }
 	local warn = ""
 	if start < EVC.Now() then warn = "\n|cffff6060That time has already passed.|r" end
-	if start ~= ev.start and EVC.GameInfo and EVC.GameInfo(ev) then warn = warn .. "\n|cffff9933It's on the game calendar: saving takes it off there (signups made there stay here) so you can post it again.|r" end
+	if start ~= ev.start and EVC.GameInfo and EVC.GameInfo(ev) then
+		if EVC.GameCanMove and EVC.GameCanMove(ev) then
+			warn = warn .. "\n|cff80ff80It's on the game calendar: saving moves it there too, and signups made there stay.|r"
+		else
+			local canRemove, creator = EVC.GameEditInfo(ev)
+			if canRemove == false then
+				warn = warn .. "\n|cffff9933It's on the game calendar, put there by " .. (creator and EVC.Short(creator) or "someone else") .. ": only they can move it there (or the Guild Master can remove it).|r"
+			else
+				warn = warn .. "\n|cffff9933It's on the game calendar: saving takes it off there (signups made there stay here) so you can post it again.|r"
+			end
+		end
+	end
 	local lt = date("*t", start)
 	P.preview:SetText("New time: " .. EVC.FmtDayLong(start) .. ", " .. TimeRange(fake) .. "\nServer " .. EVC.Clock(d.hr, d.mi) .. " = " .. EVC.Clock(lt.hour, lt.min) .. " your time" .. warn)
 end

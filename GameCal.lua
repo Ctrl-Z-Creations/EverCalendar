@@ -539,6 +539,70 @@ function EVC.GameEditInfo(ev)
 	return canRemove, creator
 end
 
+-- ---------- moving a game event in place (v0.5.2) ----------
+-- The game lets whoever can edit an event (its creator) change its date / time and save it, and
+-- everyone signed up there stays signed up. Only the open event can be changed, so this works when
+-- the game has this night open (it does while you're on its page) and you have edit rights.
+-- Untested on Forever until Misty's test (2026-12-06); if the game doesn't take it, the old event
+-- stays at the old time and we say so.
+function EVC.GameCanMove(ev)
+	if not EVC.GameAvailable() or BlizzardCalendarOpen() then return false end
+	if not (C_Calendar.UpdateEvent and C_Calendar.EventSetDate and C_Calendar.EventSetTime) then return false end
+	if gc.openId ~= ev.id or gc.opening or gc.refreshing or gc.moving then return false end
+	if not OpenIs(ev.id) then return false end
+	local ok, canEdit = pcall(C_Calendar.EventCanEdit)
+	if not ok or Secret(canEdit) then return false end
+	return canEdit == true
+end
+
+-- officer click: move this night's game event to newStart. Returns true if the change was sent (the
+-- caller then skips removing it), false if this client can't move it (the caller falls back).
+function EVC.GameMove(ev, newStart)
+	if not EVC.GameCanMove(ev) then return false end
+	local r = EVC.RealmDate(newStart)
+	local okD = pcall(C_Calendar.EventSetDate, r.month, r.day, r.year)
+	local okT = okD and pcall(C_Calendar.EventSetTime, r.hour, r.min)
+	local okU = okT and pcall(C_Calendar.UpdateEvent)
+	if not okU then
+		-- drop the half-made change so it can't be saved by something else later
+		pcall(C_Calendar.CloseEvent)
+		gc.openId = nil
+		return false
+	end
+	local want = { name = ev.name, code = ev.code, start = newStart }
+	local oldTitle = (EVC.GameFind(ev) or {}).title or EVC.GameTitle(ev)
+	gc.moving = ev.id
+	C_Timer.After(3, function()
+		gc.moving = nil
+		EVC.GameScan()
+		if EVC.GameFind(want) then
+			EVC.Print("moved it on the game calendar too. Everyone signed up there stays signed up.")
+		else
+			EVC.Print("|cffff6060the game calendar didn't take the new time.|r \"" .. oldTitle .. "\" may still be at the old time: delete it in the game calendar, then click Post to Calendar.")
+		end
+		-- reopen it fresh so its signups are read at the new time
+		if gc.openId == ev.id then pcall(C_Calendar.CloseEvent); gc.openId = nil end
+		EVC.GameRefresh()
+	end)
+	return true
+end
+
+-- officer click (Edit Event Save / Use Weekly Time and Place): the night moved, so make its game event
+-- follow. In place if this client can edit it; else remove it (Guild Master / creator) so it can be
+-- posted again; else keep its signups and say who can fix it.
+function EVC.GameFollowMove(ev, newStart)
+	if EVC.GameMove(ev, newStart) then return "moved" end
+	local canRemove, creator = EVC.GameEditInfo(ev)
+	if canRemove == false then
+		local kept = KeepGameSignups(ev)
+		EVC.Print("moved here. " .. (creator and EVC.Short(creator) or "Someone else") .. " put it on the game calendar, so only they can move it there (open it in the game calendar and change the time), or the Guild Master can remove it so you can post it again." .. (kept > 0 and string.format(" %d game calendar signup%s kept in EverCalendar.", kept, kept == 1 and "" or "s") or ""))
+		return "stuck"
+	end
+	EVC.GameDelete(ev)
+	EVC.Print("moved - post it to the game calendar again with Post to Calendar. Anyone who signed up only on the game calendar stays in the roster, but needs to sign up there again.")
+	return "removed"
+end
+
 -- copy game-only signups into EverCalendar without touching the game event (for officers who can't
 -- remove it themselves)
 function EVC.GameKeepSignups(ev) return KeepGameSignups(ev) end
@@ -610,7 +674,7 @@ function EVC.GameInit()
 		-- made there show up without closing and reopening the window
 		C_Timer.NewTicker(30, function()
 			if not (EVC.rosterReady and EverCalendarFrame and EverCalendarFrame:IsShown()) then return end
-			if gc.opening or gc.publishing then return end
+			if gc.opening or gc.publishing or gc.moving then return end
 			EVC.GameRefresh()
 			-- refetch the raid you're viewing in place, so its buttons keep working meanwhile
 			local view = EVC.viewEvent
@@ -634,6 +698,7 @@ function EVC.GameStatusReport()
 	local g = EVC.GameFind(ev)
 	EVC.Print(string.format("%s %s: on game calendar: %s, open now: %s, opening: %s", ev.name, EVC.FmtDay(ev.start),
 		g and ("yes (\"" .. g.title .. "\" " .. g.key .. ")") or ("no, looking for " .. EvKey(ev)), tostring(gc.openId == ev.id), tostring(gc.opening)))
+	EVC.Print("can move it in place now: " .. tostring(EVC.GameCanMove(ev)) .. (C_Calendar.UpdateEvent and "" or " (no UpdateEvent)"))
 	local inv = gc.invites[ev.id]
 	if inv then
 		local t = {}

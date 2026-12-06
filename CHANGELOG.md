@@ -1,5 +1,11 @@
 # EverCalendar
 
+## v0.5.2 (beta)
+
+- **Moving an event now moves its game calendar copy in place** when you're the one who put it on the game calendar. Change the time with Edit Event (or the time in the event form) and the game event moves to the new time; everyone who signed up there stays signed up, with no reposting and no re-signing.
+- If someone else put it there, nothing changes from v0.5.1: the Guild Master can have it removed so it can be posted again, and other officers are told who to ask. Weekday changes on a weekly event still remove and repost.
+- `/evc calstatus` now says whether the raid you're viewing can be moved in place.
+
 ## v0.5.1 (beta)
 
 - Fixed: the calendar could switch to an old copy of your guild's events (old players, old times, "not on the game calendar"). The game sometimes reports your guild's realm under a different name, and EverCalendar kept a separate calendar for each name. Now there's one calendar per guild. Anything saved under the old names is kept as a backup, and recent changes made there are merged in.
