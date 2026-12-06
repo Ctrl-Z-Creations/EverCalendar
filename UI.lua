@@ -3697,6 +3697,42 @@ local function BuildRules(f)
 			t = d.t and EVC.Copy(d.t) or false, on = d.on ~= false, leader = lead, del = false, zone = d.zone or false,
 			note = EVC.CleanNote(f.notes:GetValue()), first = (not d.date and d.first) or false }
 		fields.title = (EVC.TypeOf(EVC.Template(d.tpl)) == "social" and EVC.CleanTitle(f.titleBox:GetText())) or false
+		-- date / time / weekday changed on an event that's on the game calendar: those game events no longer
+		-- match (Thilyl's Dec 9 edit, 2026-12-06). After a second click, take them off the game calendar on
+		-- this click (signups made there stay in EverCalendar) so they can be posted again. Nights moved
+		-- with Edit Event keep their own time and aren't affected.
+		local old = d.id and EVC.Get(d.id)
+		if old and EVC.GameInfo and EVC.GameDelete and (old.hr ~= d.hr or (old.mi or 0) ~= (d.mi or 0) or old.wd ~= d.wd or (old.date or false) ~= (d.date or false)) then
+			local posted = {}
+			for _, ev in ipairs(EVC.Events(EVC.Now(), EVC.Now() + 62 * 86400)) do
+				if ev.ruleId == d.id and not ev.moved and not ev.cancelled and EVC.GameInfo(ev) then posted[#posted + 1] = ev end
+			end
+			if #posted > 0 then
+				-- only some players can remove a game event (its creator, the Guild Master...): ask the game
+				local mine, theirs = {}, {}
+				for _, ev in ipairs(posted) do
+					local canRemove, creator = EVC.GameEditInfo(ev)
+					if canRemove == false then theirs[#theirs + 1] = { ev = ev, by = creator } else mine[#mine + 1] = ev end
+				end
+				if not (f.moveArmed and f.moveArmed > GetTime()) then
+					f.moveArmed = GetTime() + 10
+					local n = #posted
+					EVC.Print(string.format("|cffffd200%s on the game calendar at the old time.|r Click Save again to save anyway.",
+						n == 1 and "This event is" or (n .. " nights of this event are")))
+					if #mine > 0 then EVC.Print("  Saving takes " .. (#mine == 1 and "it" or #mine .. " of them") .. " off the game calendar (anyone who signed up there stays in EverCalendar); post again with Post to Calendar.") end
+					for _, x in ipairs(theirs) do
+						EVC.Print("  " .. x.ev.name .. " " .. EVC.FmtDay(x.ev.start) .. " was put on the game calendar by " .. (x.by and EVC.Short(x.by) or "someone else") .. ", and your rank can't remove it there. Ask them (or the Guild Master), then post it again.")
+					end
+					return
+				end
+				f.moveArmed = nil
+				for _, ev in ipairs(mine) do EVC.GameDelete(ev) end
+				for _, x in ipairs(theirs) do
+					local kept = EVC.GameKeepSignups(x.ev)
+					EVC.Print(x.ev.name .. " " .. EVC.FmtDay(x.ev.start) .. ": ask " .. (x.by and EVC.Short(x.by) or "whoever posted it") .. " (or the Guild Master) to remove the old game calendar event, then post it again." .. (kept > 0 and string.format(" %d game calendar signup%s kept in EverCalendar.", kept, kept == 1 and "" or "s") or ""))
+				end
+			end
+		end
 		local r = EVC.Write("rule", d.id, fields)
 		-- one-time event: the name set here wins over one set earlier from Edit Event
 		if r and type(r.date) == "string" then
@@ -3834,8 +3870,12 @@ local function RefreshRules(f)
 	f.hourBtn.text:SetText(tostring((hr % 12 == 0) and 12 or hr % 12))
 	f.minBtn.text:SetText(string.format(":%02d", d.mi or 0))
 	f.ampm.text:SetText(hr >= 12 and "PM" or "AM")
+	-- the start in your own time, so nobody types their local time as server time (Seth, 2026-12-06)
 	local rn = EVC.RealmDate(EVC.Now())
-	f.serverNow:SetText("server time now: " .. EVC.Clock(rn.hour, rn.min))
+	local ry, rm, rd = rn.year, rn.month, rn.day
+	if once and type(d.date) == "string" then ry, rm, rd = tonumber(d.date:sub(1, 4)), tonumber(d.date:sub(5, 6)), tonumber(d.date:sub(7, 8)) end
+	local lt = date("*t", EVC.RealmEpoch(ry, rm, rd, hr, d.mi or 0))
+	f.serverNow:SetText(string.format("|cffffffff= %s your time|r   (server now %s)", EVC.Clock(lt.hour, lt.min), EVC.Clock(rn.hour, rn.min)))
 	f.lenBtn.text:SetText(d.len and EVC.Dur(d.len) or ("Preset default (" .. EVC.Dur(tpl and tpl.len or 180) .. ")"))
 	f.weeksBtn.text:SetText((d.weeks or 4) .. " weeks")
 	f.slotMode.text:SetText(d.t and "Custom slots - click to use the preset's" or "Preset slots - click to customize")
@@ -5035,7 +5075,7 @@ function EVC.EditEventPop(ev)
 			-- moved? the game calendar copy is now on the wrong day: remove it (this click) so it can be republished
 			if start ~= e.start and EVC.GameInfo and EVC.GameInfo(e) and EVC.GameDelete then
 				EVC.GameDelete(e)
-				EVC.Print("moved - publish it to the game calendar again from the Upcoming tab. Anyone who signed up only in the game calendar needs to sign up again.")
+				EVC.Print("moved - post it to the game calendar again with Post to Calendar. Anyone who signed up only on the game calendar stays in the roster, but needs to sign up there again.")
 			end
 			EVC.EditEvent(e, fields)
 			P:Hide()
@@ -5089,8 +5129,9 @@ function EVC.EditEventPopRefresh()
 	local fake = { start = start, finish = start + d.len * 60, len = d.len }
 	local warn = ""
 	if start < EVC.Now() then warn = "\n|cffff6060That time has already passed.|r" end
-	if start ~= ev.start and EVC.GameInfo and EVC.GameInfo(ev) then warn = warn .. "\n|cffff9933It's on the game calendar: saving removes it there so you can publish it again.|r" end
-	P.preview:SetText("New time: " .. EVC.FmtDayLong(start) .. ", " .. TimeRange(fake) .. warn)
+	if start ~= ev.start and EVC.GameInfo and EVC.GameInfo(ev) then warn = warn .. "\n|cffff9933It's on the game calendar: saving takes it off there (signups made there stay here) so you can post it again.|r" end
+	local lt = date("*t", start)
+	P.preview:SetText("New time: " .. EVC.FmtDayLong(start) .. ", " .. TimeRange(fake) .. "\nServer " .. EVC.Clock(d.hr, d.mi) .. " = " .. EVC.Clock(lt.hour, lt.min) .. " your time" .. warn)
 end
 
 -- ---------- read the full notes ----------

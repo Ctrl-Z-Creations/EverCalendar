@@ -165,6 +165,20 @@ local function ReadOpenEvent(partial)
 		end
 	end
 	local old = gc.invites[evId]
+	-- The creator's own client often gets a list with only the creator for a while after opening (the
+	-- rest loads later; seen 2026-11-21 and in Misty's v0.5.0 reports, 2026-12-06). If we already know
+	-- other people, keep them unless 3 reads in a row (about a minute and a half) agree they're gone.
+	local others = 0
+	for _, x in ipairs(list) do if x.mod ~= "CREATOR" then others = others + 1 end end
+	local oldOthers = 0
+	for _, x in ipairs(old and old.list or {}) do if x.mod ~= "CREATOR" then oldOthers = oldOthers + 1 end end
+	gc.creatorOnly = gc.creatorOnly or {}
+	if others == 0 and oldOthers > 0 then
+		gc.creatorOnly[evId] = (gc.creatorOnly[evId] or 0) + (partial and 0 or 1)
+		if gc.creatorOnly[evId] < 3 then return end
+	else
+		gc.creatorOnly[evId] = nil
+	end
 	if partial and old then
 		local have = {}
 		for _, x in ipairs(list) do have[EVC.Key(x.name)] = true end
@@ -508,6 +522,26 @@ local function KeepGameSignups(ev)
 	end
 	return n
 end
+
+-- can this client remove the game event, and who created it? Removing is not the same as editing:
+-- the Guild Master can remove someone else's guild event but not edit it (Misty, 2026-12-06).
+-- canRemove: true / false from the game's own check, nil if unknown (then the removal is just tried).
+function EVC.GameEditInfo(ev)
+	local creator
+	local inv = gc.invites[ev.id]
+	for _, x in ipairs(inv and inv.list or {}) do if x.mod == "CREATOR" then creator = x.name end end
+	local canRemove
+	local g = EVC.GameFind(ev)
+	if g and C_Calendar.ContextMenuEventCanRemove then
+		local ok, v = pcall(C_Calendar.ContextMenuEventCanRemove, g.offset, g.day, g.index)
+		if ok and type(v) == "boolean" and not Secret(v) then canRemove = v end
+	end
+	return canRemove, creator
+end
+
+-- copy game-only signups into EverCalendar without touching the game event (for officers who can't
+-- remove it themselves)
+function EVC.GameKeepSignups(ev) return KeepGameSignups(ev) end
 
 -- officer click when cancelling a raid (or moving / deleting it): try to delete its game calendar event.
 -- drop = true for Delete Event (the night is going away, nothing to keep)

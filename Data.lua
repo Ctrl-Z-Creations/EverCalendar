@@ -138,12 +138,70 @@ EVC.DUNGEONS = {
 }
 
 -- ---------- guild + store ----------
+-- The key is the guild name only ("The Mystic Keg-"). Forever reports a guild's realm inconsistently:
+-- internal server names like "CAMWOWUS1Realm10RP" in mid-November 2026, blank from Nov 21, and both
+-- again on Dec 6, which switched players back and forth between separate saved calendars (Seth and
+-- Misty saw an old November copy). "Name-" is the label the real calendars already used.
 function EVC.GuildKey()
 	if EVC.demo then return "demo" end
 	if not IsInGuild or not IsInGuild() then return nil end
-	local name, _, _, realm = GetGuildInfo("player")
+	local name = GetGuildInfo("player")
 	if not name or EVC.IsSecret(name) then return nil end
-	return name .. "-" .. ((realm and realm ~= "") and realm or EVC.MyRealm())
+	return name .. "-"
+end
+
+-- once per account: fold realm-labelled guild calendars into the "Name-" one. Records written to them
+-- since the main calendar began (e.g. during the Dec 6 flips) are merged in, newest version winning;
+-- older ones (stale November data) are not, so old events don't come back. The old calendars are kept
+-- in db.oldGuilds as a backup.
+local function GuildOfKey(key) return (key:match("^(.*)%-[^%-]*$") or key) end
+function EVC.FixGuildKeys()
+	local db = EVC.db
+	if not db or not db.guilds or db.guildKeyV == 2 then return end
+	db.oldGuilds = db.oldGuilds or {}
+	local byName = {}
+	for key in pairs(db.guilds) do
+		if key ~= "demo" then
+			local name = GuildOfKey(key)
+			byName[name] = byName[name] or {}
+			table.insert(byName[name], key)
+		end
+	end
+	for name, keys in pairs(byName) do
+		local main = name .. "-"
+		if not db.guilds[main] then
+			-- only realm-labelled calendars: the one with the newest data becomes the main one
+			table.sort(keys, function(a, b) return (db.guilds[a].maxMod or 0) > (db.guilds[b].maxMod or 0) end)
+			db.guilds[main] = db.guilds[keys[1]]
+			db.oldGuilds[keys[1]] = { movedTo = main }
+			db.guilds[keys[1]] = nil
+		end
+		local m = db.guilds[main]
+		m.recs = m.recs or {}
+		local since
+		for _, r in pairs(m.recs) do if r.mod and (not since or r.mod < since) then since = r.mod end end
+		since = since or 0
+		for _, key in ipairs(keys) do
+			local g = key ~= main and db.guilds[key]
+			if g then
+				for id, r in pairs(g.recs or {}) do
+					if (r.mod or 0) >= since then
+						local cur = m.recs[id]
+						if not cur or (r.rev or 0) > (cur.rev or 0) or ((r.rev or 0) == (cur.rev or 0) and (r.mod or 0) > (cur.mod or 0)) then
+							m.recs[id] = r
+							if (r.mod or 0) > (m.maxMod or 0) then m.maxMod = r.mod end
+						end
+					end
+				end
+				db.oldGuilds[key] = g
+				db.guilds[key] = nil
+			end
+		end
+	end
+	for _, c in pairs(db.chars or {}) do
+		if type(c.guild) == "string" and c.guild ~= "demo" then c.guild = GuildOfKey(c.guild) .. "-" end
+	end
+	db.guildKeyV = 2
 end
 
 function EVC.GuildName()
@@ -157,6 +215,7 @@ function EVC.Store()
 	if EVC.demo then return EVC.demo.store end
 	local key = EVC.GuildKey()
 	if not key or not EVC.db then return nil end
+	if EVC.db.guildKeyV ~= 2 then EVC.FixGuildKeys() end
 	local g = EVC.db.guilds[key]
 	if not g then
 		g = { recs = {}, log = {}, maxMod = 0 }

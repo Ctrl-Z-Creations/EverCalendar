@@ -1,5 +1,12 @@
 # EverCalendar
 
+## v0.5.1 (beta)
+
+- Fixed: the calendar could switch to an old copy of your guild's events (old players, old times, "not on the game calendar"). The game sometimes reports your guild's realm under a different name, and EverCalendar kept a separate calendar for each name. Now there's one calendar per guild. Anything saved under the old names is kept as a backup, and recent changes made there are merged in.
+- Fixed: on the officer who posted an event, game calendar signups could disappear from the roster for a while after the event was read.
+- Changing an event's date or time in the event form now takes care of its game calendar copy, like Edit Event does: after a second click to confirm, it's taken off the game calendar so you can post it again, and anyone who signed up there stays in EverCalendar's roster. If your rank can't remove it there, EverCalendar tells you who put it there so you can ask them (or the Guild Master).
+- The start time in the event form and in Edit Event now also shows the time on your own clock ("= 8:00 PM your time"), so it's clear the form uses server time.
+
 ## v0.5.0 (beta)
 
 - **Game holidays on the Calendar tab**, read from the in-game calendar: Darkmoon Faire, Feast of Winter Veil, Lunar Festival, Hallow's End and the other seasonal holidays, the weekly Battleground Call to Arms and the Stranglethorn Fishing Extravaganza.
