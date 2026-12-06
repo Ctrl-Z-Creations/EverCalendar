@@ -22,6 +22,7 @@ Sync.lua
 Raid.lua
 Demo.lua
 GameCal.lua
+Holidays.lua
 Seen.lua
 Decor.lua
 UI.lua

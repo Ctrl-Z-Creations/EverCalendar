@@ -244,6 +244,8 @@ end
 -- returns { pl = signup } of game-calendar answers, merged by Data.RosterFor
 function EVC.GameSignups(ev)
 	if EVC.demo then return nil end
+	-- only while the game event exists: a deleted one's list can still be in memory this session
+	if not EVC.GameFind(ev) then return nil end
 	local inv = gc.invites[ev.id]
 	if not inv then return nil end
 	local out = {}
@@ -328,16 +330,10 @@ local function Create(ev)
 	return true
 end
 
--- officer click: publish the next unpublished raid night (the game takes one new event per click)
-function EVC.GamePublish()
-	if not EVC.GameAvailable() then EVC.Print("the game calendar isn't available.") return end
-	if not EVC.CanRunNights() then EVC.Print("only officers and Raid Leaders can publish events to the game calendar.") return end
-	EVC.GameScan()
-	local list = EVC.GameUnpublished()
-	if #list == 0 then EVC.Print("every raid in the next 2 weeks is already on the game calendar.") return end
+-- create one event on the game calendar (straight from a click) and check 3 s later that it's there
+local function PublishOne(ev, fromList)
 	pcall(C_Calendar.CloseEvent)
 	gc.openId = nil
-	local ev = list[1]
 	local ok, err = Create(ev)
 	if not ok then EVC.Print("|cffff6060couldn't publish: " .. tostring(err) .. "|r") return end
 	gc.publishing = ev.id
@@ -345,15 +341,105 @@ function EVC.GamePublish()
 	C_Timer.After(3, function()
 		gc.publishing = nil
 		EVC.GameScan()
-		local left = #EVC.GameUnpublished()
 		if EVC.GameFind(ev) then
-			EVC.Print(string.format("published %s %s to the game calendar.%s", ev.name, EVC.FmtDay(ev.start),
-				left > 0 and string.format(" %d more to go - click Publish again.", left) or " All raids for the next 2 weeks are on it."))
+			local more = ""
+			if fromList then
+				local left = #EVC.GameUnpublished()
+				more = left > 0 and string.format(" %d more to go - click Publish again.", left) or " All raids for the next 2 weeks are on it."
+			end
+			EVC.Print(string.format("published %s %s to the game calendar.%s", ev.name, EVC.FmtDay(ev.start), more))
 		else
 			EVC.Print("|cffff6060it didn't appear on the game calendar.|r Check that your rank may create guild events (guild settings).")
 		end
 		EVC.GameRefresh()
 	end)
+end
+
+-- officer click: publish the next unpublished raid night (the game takes one new event per click)
+function EVC.GamePublish()
+	if not EVC.GameAvailable() then EVC.Print("the game calendar isn't available.") return end
+	if not EVC.CanRunNights() then EVC.Print("only officers and Raid Leaders can publish events to the game calendar.") return end
+	EVC.GameScan()
+	local list = EVC.GameUnpublished()
+	if #list == 0 then EVC.Print("every raid in the next 2 weeks is already on the game calendar.") return end
+	PublishOne(list[1], true)
+end
+
+-- can this event be posted from its own page? The scan reads this month and next on the game
+-- calendar, so later events can't be checked yet. Returns true, or false + the reason.
+function EVC.GameCanPost(ev)
+	if ev.cancelled then return false, "This night is cancelled." end
+	if ev.start <= EVC.Now() + 600 then return false, "It starts too soon (or has passed)." end
+	local now, r = EVC.RealmDate(EVC.Now()), EVC.RealmDate(ev.start)
+	local months = (r.year - now.year) * 12 + (r.month - now.month)
+	if months > 1 then return false, "It can be posted from the 1st of the month before it (the game calendar is read this month and next)." end
+	if not EVC.CanRunNights() then return false, "Only officers and Raid Leaders can post events to the game calendar." end
+	return true
+end
+
+-- event page click (Post to Calendar): put just this event on the game calendar
+function EVC.GamePostEvent(ev)
+	if not EVC.GameAvailable() then EVC.Print("the game calendar isn't available.") return end
+	if BlizzardCalendarOpen() then EVC.Print("close the game's calendar window first, then click Post to Calendar again.") return end
+	local ok, why = EVC.GameCanPost(ev)
+	if not ok then EVC.Print(why) return end
+	EVC.GameScan()
+	if EVC.GameFind(ev) then EVC.Print("it's already on the game calendar.") EVC.Changed() return end
+	PublishOne(ev, false)
+end
+
+-- the event page button's state:
+--   "unposted"  not on the game calendar yet (button: Post to Calendar)
+--   "loading"   on it, but its signups haven't been read yet
+--   "update"    some Confirmed / Standby statuses don't match the raid / bench yet (button: Update Roster)
+--   "posted"    they match (button: Roster Posted)
+-- info = { pending = statuses to change, missing = roster names not on the game event who signed up in
+-- EverCalendar (they get a prompt there), missingGame = ones who signed up on an earlier game event that
+-- was deleted (cancel / move); they need to sign up on the game calendar again }
+-- People who answered Tentative / Declined on the game calendar are left alone, as GamePostRoster does.
+function EVC.GameRosterState(ev)
+	if not EVC.GameAvailable() then return nil end
+	local info = { pending = 0, missing = {}, missingGame = {} }
+	if not EVC.GameFind(ev) then return "unposted", info end
+	local inv = gc.invites[ev.id]
+	if not inv then return "loading", info end
+	local byName = {}
+	for _, x in ipairs(inv.list) do byName[EVC.Key(x.name)] = x end
+	local r = EVC.RosterFor(ev)
+	local function check(p, want)
+		local x = p.ch and byName[EVC.Key(p.ch)]
+		if not x then
+			local t = (p.src == "cal") and info.missingGame or info.missing
+			t[#t + 1] = p.ch or "?"
+			return
+		end
+		if MAP[x.status] ~= "A" then return end
+		if x.status ~= want then info.pending = info.pending + 1 end
+	end
+	for _, R in ipairs(EVC.ROLES) do for _, p in ipairs(r.raid[R] or {}) do check(p, S.CONFIRMED) end end
+	for _, p in ipairs(r.bench or {}) do check(p, S.STANDBY) end
+	return info.pending > 0 and "update" or "posted", info
+end
+
+-- your own EverCalendar answer vs the game event, for the character you're logged in on (only that
+-- character can sign up there): "missing" (not on the game event, e.g. you signed up before it was
+-- posted), "differs" (a different answer there), or nil (fine / nothing to do)
+function EVC.GameMySync(ev)
+	if not EVC.GameAvailable() or ev.cancelled or ev.start <= EVC.Now() then return nil end
+	local mine = EVC.MySignup(ev.id)
+	if not (mine and mine.st and mine.ch) or EVC.Key(mine.ch) ~= EVC.Key(EVC.Me()) then return nil end
+	if not EVC.GameFind(ev) then return nil end
+	local inv = gc.invites[ev.id]
+	if not inv then return nil end
+	for _, x in ipairs(inv.list) do
+		if x.mine then
+			local st = MAP[x.status]
+			if not st then return "missing" end
+			if st ~= mine.st then return "differs" end
+			return nil
+		end
+	end
+	return "missing"
 end
 
 -- raid leader click: Confirmed for everyone placed in the raid, Standby for the bench
@@ -403,12 +489,34 @@ function EVC.GamePostRoster(ev)
 	end)
 end
 
--- officer click when cancelling a raid: try to delete its game calendar event
-function EVC.GameDelete(ev)
+-- before a game event is deleted (cancel / move): copy the signups that exist only on the game calendar
+-- into EverCalendar (marked "from the game calendar", original answer time kept), so a restored or moved
+-- night keeps those people in its roster. The new game event can't get them back: they sign up there again.
+local function KeepGameSignups(ev)
+	local game = EVC.GameSignups(ev)
+	if not game or #game == 0 then return 0 end
+	local have = {}
+	for pl in pairs(EVC.Signups(ev.id)) do have[pl] = true end
+	local n = 0
+	for _, s in ipairs(game) do
+		local pl = EVC.PlayerOf(s.ch)
+		if pl and not have[pl] then
+			local roles = EVC.SuggestRoles(s.ch, s.cl) or {}
+			if EVC.SignUp(ev, s.st, s.ch, s.cl, roles, "cal", pl, s.t) then n = n + 1 end
+			have[pl] = true
+		end
+	end
+	return n
+end
+
+-- officer click when cancelling a raid (or moving / deleting it): try to delete its game calendar event.
+-- drop = true for Delete Event (the night is going away, nothing to keep)
+function EVC.GameDelete(ev, drop)
 	if not EVC.GameAvailable() then return end
 	EVC.GameScan()
 	local g = EVC.GameFind(ev)
 	if not g then return end
+	local kept = (not drop) and KeepGameSignups(ev) or 0
 	local sel = C_Calendar.ContextMenuSelectEvent
 	local rem = C_Calendar.ContextMenuEventRemove
 	if not (sel and rem) then
@@ -422,7 +530,10 @@ function EVC.GameDelete(ev)
 		if EVC.GameFind(ev) then
 			EVC.Print("couldn't remove it from the game calendar" .. (ok and "" or (": " .. tostring(err))) .. " - please delete \"" .. g.title .. "\" there by hand.")
 		else
-			EVC.Print("removed it from the game calendar too.")
+			-- forget the deleted event's signup list (it stays in memory otherwise until a reload)
+			gc.invites[ev.id] = nil
+			if gc.openId == ev.id then gc.openId = nil end
+			EVC.Print("removed it from the game calendar too." .. (kept > 0 and string.format(" %d game calendar signup%s kept in EverCalendar.", kept, kept == 1 and "" or "s") or ""))
 		end
 		EVC.Changed()
 	end)

@@ -393,7 +393,9 @@ SlashCmdList.EVERCALENDAR = function(msg)
 	elseif cmd == "settings" or cmd == "options" or cmd == "config" then
 		if EVC.Show then EVC.Show("settings") end
 	elseif cmd == "help" or cmd == "commands" then
-		EVC.Print("commands: /evc (open), upcoming, calendar, officer, settings, demo, sync, time server|local, skin tavern|simple|classic, banner, wall, decor, margins, minimap, calstatus, status, debug")
+		EVC.Print("commands: /evc (open), upcoming, calendar, officer, settings, demo, sync, holidays, time server|local, skin tavern|simple|classic, banner, wall, decor, margins, minimap, calstatus, status, debug")
+	elseif cmd == "holidays" or cmd == "holiday" then
+		if EVC.HolCommand then EVC.HolCommand(arg) end
 	elseif cmd == "time" then
 		local v = arg:lower()
 		if v == "server" or v == "local" then EVC.db.timeMode = v end

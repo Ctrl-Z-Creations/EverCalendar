@@ -858,7 +858,8 @@ end
 
 -- ---------- signup API ----------
 -- status: "A" accept, "T" tentative, "D" decline
-function EVC.SignUp(ev, status, char, class, roles, src, pid)
+-- at0 (optional): when they first answered, e.g. a game calendar signup copied into EverCalendar keeps its place in line
+function EVC.SignUp(ev, status, char, class, roles, src, pid, at0)
 	pid = pid or EVC.MyPlayerId()
 	local id = "su:" .. ev.id .. ":" .. pid
 	local old = EVC.Get(id)
@@ -870,11 +871,11 @@ function EVC.SignUp(ev, status, char, class, roles, src, pid)
 	end
 	local f = {
 		ev = ev.id, pl = pid, ch = char, cl = class, roles = clean, st = status,
-		st0 = (old and old.st0) or now,
+		st0 = (old and old.st0) or at0 or now,
 		src = src or "addon",
 	}
 	if status == "A" then
-		f.at = (old and old.st == "A" and old.at) or now -- place in line = when you accepted
+		f.at = (old and old.st == "A" and old.at) or at0 or now -- place in line = when you accepted
 	else
 		f.at = false
 	end

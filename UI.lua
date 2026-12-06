@@ -1941,7 +1941,7 @@ local function BuildCalendar(p)
 		cell:SetSize(CELL_W - 4, ch - 4)
 		cell:SetPoint("TOPLEFT", col * CELL_W, -50 - rw * ch)
 		cell.num = Text(cell, "GameFontNormalSmall")
-		cell.num:SetPoint("TOPRIGHT", -7, -6)
+		cell.num:SetPoint("BOTTOMRIGHT", -7, 6) -- bottom right since the holiday banners (Seth, 2026-12-05)
 		-- today: a soft gold wash that slowly pulses, plus a brighter 2px outline
 		cell.glow = cell:CreateTexture(nil, "BACKGROUND", nil, 7)
 		cell.glow:SetPoint("TOPLEFT", 2, -2); cell.glow:SetPoint("BOTTOMRIGHT", -2, 2)
@@ -1962,7 +1962,7 @@ local function BuildCalendar(p)
 			cell.ring[#cell.ring + 1] = t
 		end
 		cell.todayTag = Text(cell, "GameFontNormalSmall", 1, 0.85, 0.35)
-		cell.todayTag:SetPoint("TOPLEFT", 7, -6)
+		cell.todayTag:SetPoint("RIGHT", cell.num, "LEFT", -4, 0)
 		cell.todayTag:SetText("Today")
 		cell.todayTag:Hide()
 		if cell.glow.CreateAnimationGroup then
@@ -1985,17 +1985,24 @@ local function BuildCalendar(p)
 			EVC.NewScheduleEntry(self.dayKey)
 			EVC.Refresh()
 		end)
-		-- small gold "+" in the bottom-right corner while hovering an empty part of a day you can add to
-		cell.plus = Text(cell, "GameFontNormalLarge", GOLD[1], GOLD[2], GOLD[3])
-		cell.plus:SetPoint("BOTTOMRIGHT", -8, 5)
-		cell.plus:SetText("+")
+		-- officers hovering a day they can add to: a soft gold wash (the old "+" sat where the day number is now)
+		cell.plus = cell:CreateTexture(nil, "BACKGROUND", nil, 6)
+		cell.plus:SetPoint("TOPLEFT", 3, -3); cell.plus:SetPoint("BOTTOMRIGHT", -3, 3)
+		cell.plus:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.10)
 		cell.plus:Hide()
 		cell:SetScript("OnEnter", function(self)
-			if not (self.dayKey and EVC.CanRunNights() and EVC.Store()) then return end
-			self.plus:Show()
-			self:SetEdge(GOLD[1], GOLD[2], GOLD[3])
+			-- the day's holidays and raid resets (Holidays.lua), and for officers: add an event here
+			local can = self.dayKey and EVC.CanRunNights() and EVC.Store()
+			local hol = self.hk and EVC.HolHasDay and EVC.HolHasDay(self.hk)
+			if not (can or hol) then return end
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-			GameTooltip:AddLine("Add a one-time event on this day")
+			if hol then EVC.HolDayTooltip(GameTooltip, self.hk) end
+			if can then
+				self.plus:Show()
+				self:SetEdge(GOLD[1], GOLD[2], GOLD[3])
+				if hol then GameTooltip:AddLine(" ") end
+				GameTooltip:AddLine("Click to add a one-time event on this day", hol and 0.6 or 1, hol and 0.6 or 1, hol and 0.6 or 1)
+			end
 			GameTooltip:Show()
 		end)
 		cell:SetScript("OnLeave", function(self)
@@ -2063,6 +2070,9 @@ local function BuildCalendar(p)
 		end
 		p.cells[i] = cell
 	end
+	-- game holidays + raid resets and the Show filter live in Holidays.lua (UI.lua is out of top-level locals)
+	EVC.UIK = { Text = Text, ActionButton = ActionButton }
+	if EVC.HolBuildCalendar then EVC.HolBuildCalendar(p) end
 end
 
 local STATUS_COLOR = { raid = GOOD, bench = BENCH_C, tent = WARN, decl = BAD, none = { 0.85, 0.85, 0.85 } }
@@ -2076,7 +2086,9 @@ local function RefreshCalendar(p)
 	-- the grid works in day numbers in the chosen clock (server or local)
 	local firstDay = EVC.DaysFromCivil(m.year, m.month, 1)
 	local gridStart = firstDay - (EVC.WeekdayOfDays(firstDay) - 1)
-	local events = EVC.Store() and EVC.Events((gridStart - 2) * 86400, (gridStart + 44) * 86400) or {}
+	local events = (EVC.Store() and not (EVC.CalShows and not EVC.CalShows("guild"))) and EVC.Events((gridStart - 2) * 86400, (gridStart + 44) * 86400) or {}
+	if EVC.HolPrepare then EVC.HolPrepare(gridStart, gridStart + 41) end
+	if p.showBtn and EVC.HolFilterLabel then p.showBtn:SetText(EVC.HolFilterLabel()) end
 	local byDay = {}
 	for _, ev in ipairs(events) do
 		local k = EVC.T(ev.start).days
@@ -2105,13 +2117,16 @@ local function RefreshCalendar(p)
 			if inMonth then cell.num:SetTextColor(GOLD[1], GOLD[2], GOLD[3]) else cell.num:SetTextColor(DIM[1], DIM[2], DIM[3]) end
 		end
 		local list = byDay[k] or {}
+		local fit = EVC.HolRefreshCell and EVC.HolRefreshCell(cell, k, ((i - 1) % 7) + 1, gridStart, gridStart + 41, #list) or 3
 		for j, b in ipairs(cell.lines) do
 			b.ev, b.more = nil, nil
-			if j == 3 and #list > 3 then
+			if j > fit then
+				b:Hide()
+			elseif j == fit and #list > fit then
 				local rest = {}
-				for x = 3, #list do rest[#rest + 1] = list[x] end
+				for x = fit, #list do rest[#rest + 1] = list[x] end
 				b.more = rest
-				b.text:SetText("+" .. (#list - 2) .. " more")
+				b.text:SetText("+" .. (#list - fit + 1) .. " more")
 				b.text:SetTextColor(DIM[1], DIM[2], DIM[3])
 				b:Show()
 			elseif list[j] then
@@ -2514,6 +2529,25 @@ local function BuildDetail(p)
 			EVC.SignUp(ev, d[1], char.name, char.class, roles)
 			if EVC.GameSignUp then EVC.GameSignUp(ev, d[1]) end -- same click updates the game calendar
 		end)
+		-- pulsing glow when your answer isn't on the game calendar yet (signed up before it was posted)
+		b.gcGlow = b:CreateTexture(nil, "OVERLAY")
+		b.gcGlow:SetPoint("TOPLEFT", -2, 2); b.gcGlow:SetPoint("BOTTOMRIGHT", 2, -2)
+		b.gcGlow:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.35)
+		b.gcGlow:SetBlendMode("ADD")
+		b.gcGlow:Hide()
+		b.gcPulse = b.gcGlow:CreateAnimationGroup()
+		b.gcPulse:SetLooping("BOUNCE")
+		local fade = b.gcPulse:CreateAnimation("Alpha")
+		fade:SetFromAlpha(1); fade:SetToAlpha(0.15); fade:SetDuration(0.9)
+		b:HookScript("OnEnter", function(self)
+			local ev = EVC.viewEvent
+			if not (ev and self.gcGlow:IsShown()) then return end
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:AddLine("Add your answer to the game calendar")
+			GameTooltip:AddLine("You answered before this event was on the game calendar, so it isn't there yet. Click to add it, so guild members without the addon see it too.", 1, 1, 1, true)
+			GameTooltip:Show()
+		end)
+		b:HookScript("OnLeave", function() GameTooltip:Hide() end)
 		p.stBtns[d[1]] = b
 	end
 
@@ -2652,14 +2686,49 @@ local function BuildDetail(p)
 		end
 		self.armed = nil
 		-- also take it off the game calendar (only works straight from a click)
-		if not ev.cancelled and EVC.GameInfo and EVC.GameInfo(ev) and EVC.GameDelete then EVC.GameDelete(ev) end
+		if not ev.cancelled and EVC.GameInfo and EVC.GameInfo(ev) and EVC.GameDelete then EVC.GameDelete(ev, true) end
 		if EVC.Write("rule", ev.rule.id, { del = true }) then
 			EVC.viewEvent = nil
 			EVC.Show("upcoming")
 		end
 	end, "Deletes this one-time event and its signups for everyone (and removes it from the game calendar). Click twice to confirm.")
-	act("postBtn", "Post to Calendar", 150, function() EVC.GamePostRoster(EVC.viewEvent) end,
-		"Marks the roster as Confirmed and the bench as Standby on the game calendar, so members without the addon can see if they're in.")
+	-- three states (Seth, 2026-12-06): Post to Calendar (not on the game calendar yet: puts just this event
+	-- there) -> Update Roster (raid = Confirmed, bench = Standby there) -> Roster Posted (they match)
+	act("postBtn", "Post to Calendar", 150, function()
+		local ev = EVC.viewEvent
+		if not ev then return end
+		if EVC.GameRosterState(ev) == "unposted" then EVC.GamePostEvent(ev) else EVC.GamePostRoster(ev) end
+	end)
+	Tip(p.postBtn, function(tt)
+		local ev = EVC.viewEvent
+		if not ev then return end
+		local state, info = EVC.GameRosterState(ev)
+		if state == "unposted" then
+			tt:AddLine("Post to Calendar")
+			tt:AddLine("Puts this event on the game calendar, so guild members without the addon can sign up there too.", 1, 1, 1, true)
+			local ok, why = EVC.GameCanPost(ev)
+			if not ok then tt:AddLine(why, 1, 0.5, 0.5, true) end
+		else
+			tt:AddLine(state == "posted" and "Roster Posted" or state == "loading" and "Reading the game calendar..." or "Update Roster")
+			tt:AddLine("Marks the roster as Confirmed and the bench as Standby on the game calendar, so members without the addon can see if they're in.", 1, 1, 1, true)
+			if state == "update" then tt:AddLine(info.pending .. " to update.", 1, 0.82, 0) end
+			if state == "posted" then tt:AddLine("The game calendar matches the roster. Click to push it again.", 0.6, 1, 0.6, true) end
+			-- who's in the roster but not on the game event, in two groups (they don't hold up Roster Posted)
+			local function Names(list)
+				local names = {}
+				for i = 1, math.min(3, #list) do names[i] = EVC.Short(list[i]) end
+				return table.concat(names, ", ") .. (#list > 3 and (" and " .. (#list - 3) .. " more") or "")
+			end
+			if info and #info.missing > 0 then
+				tt:AddLine(" ")
+				tt:AddLine(Names(info.missing) .. " signed up in EverCalendar before the event was posted. They'll see a prompt in EverCalendar to add themselves.", 0.75, 0.75, 0.75, true)
+			end
+			if info and info.missingGame and #info.missingGame > 0 then
+				tt:AddLine(" ")
+				tt:AddLine(Names(info.missingGame) .. " signed up on the old game event (before it was cancelled or moved). They need to sign up on the game calendar again.", 1, 0.82, 0, true)
+			end
+		end
+	end)
 end
 
 local function SetLines(col, items, att, group)
@@ -2785,6 +2854,16 @@ local function RefreshDetail(p)
 	if mine and mine.ch ~= char.name then s = s .. "  (as " .. EVC.Short(mine.ch) .. ")" end
 	if st == "bench" then s = s .. " - you'll move up if a spot opens" end
 	if st == "tent" then s = s .. " - doesn't hold a spot" end
+	-- your answer isn't on the game calendar (signed up before the event was posted): click it again
+	local gsync = EVC.GameMySync and EVC.GameMySync(ev)
+	if gsync then s = s .. " - not on the game calendar yet" end
+	local glowKey = gsync and mine and mine.st
+	for key, b in pairs(p.stBtns) do
+		if b.gcGlow then
+			b.gcGlow:SetShown(key == glowKey)
+			if key == glowKey then if not b.gcPulse:IsPlaying() then b.gcPulse:Play() end else b.gcPulse:Stop() end
+		end
+	end
 	p.myStatus:SetText(s)
 	p.myStatus:SetTextColor(c[1], c[2], c[3])
 	for _, b in pairs(p.stBtns) do b:SetEnabledLook(not ev.cancelled) end
@@ -2961,8 +3040,17 @@ local function RefreshDetail(p)
 	local shown = {}
 	if manage then
 		shown = { p.cancelBtn, p.lenBtn, p.leaderBtn, p.invite }
-		local gi = EVC.GameInfo and EVC.GameInfo(ev)
-		if gi and not ev.cancelled then table.insert(shown, 1, p.postBtn) end
+		local gstate = (not ev.cancelled) and EVC.GameRosterState and EVC.GameRosterState(ev)
+		if gstate then
+			table.insert(shown, 1, p.postBtn)
+			p.postBtn:SetText(gstate == "unposted" and "Post to Calendar" or gstate == "posted" and "Roster Posted" or "Update Roster")
+			if gstate == "unposted" then
+				p.postBtn:SetEnabledLook(EVC.GameCanPost(ev) and true or false)
+			else
+				p.postBtn:SetEnabled(true)
+				p.postBtn:SetAlpha(gstate == "posted" and 0.6 or 1) -- matches: quieter, still clickable
+			end
+		end
 		if ev.tLevel == "event" and ev.roles then table.insert(shown, 2, p.resetBtn) end
 		-- one-time events can be deleted right here (officers and Raid Leaders)
 		if ev.rule and ev.rule.date and EVC.CanRunNights() then table.insert(shown, 1, p.delBtn) end

@@ -1,5 +1,19 @@
 # EverCalendar
 
+## v0.5.0 (beta)
+
+- **Game holidays on the Calendar tab**, read from the in-game calendar: Darkmoon Faire, Feast of Winter Veil, Lunar Festival, Hallow's End and the other seasonal holidays, the weekly Battleground Call to Arms and the Stranglethorn Fishing Extravaganza.
+  - The game's own holiday art: a painting on the first and last day ("Winter Veil Begins", "Winter Veil Ends"), and the lights or bunting along the top of the days in between.
+  - Small icons in the corner for Call to Arms (on the day it starts) and the Fishing Extravaganza (Sundays).
+  - Hover a day to see its holidays with dates, times, where they are (Darkmoon Faire: Thunder Bluff or Elwynn Forest) and the game's description.
+  - Shows even if you've hidden holidays in the game calendar's own filters. Works without a guild and in demo mode.
+- **Filters** button on the Calendar tab, with the same options as the game calendar plus Guild Events.
+- The day number moved to the bottom-right corner of each day; officers see a soft gold highlight instead of a "+" when hovering a day they can add an event to.
+- **Post to Calendar on the event page** now puts just that event on the game calendar, without publishing the earlier ones first. Once it's there the button becomes **Update Roster**, then **Roster Posted** when the game calendar matches the roster. Its tooltip lists anyone who isn't on the game event yet.
+- If you signed up before an event was put on the game calendar, your answer button now pulses: click it once to add your answer there too.
+- Cancelling or moving an event that's on the game calendar keeps the people who signed up there in EverCalendar's roster, so a restored night doesn't lose them (they need to sign up on the game calendar again).
+- Fixed: after an event was removed from the game calendar, its signups from there could still show in the roster until you reloaded.
+
 ## v0.4.1 (beta)
 
 - Weekly events now have a **start date**: no more nights filling in the weeks before the event was created. Set it with the new **Starts** field on the weekly event form (it can be in the future, too). Existing weekly events start on the day they were created; save one in Event Schedule to keep that date.
