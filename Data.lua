@@ -834,6 +834,15 @@ function EVC.BuildIndex()
 				end
 			end
 		end
+		-- a character with no "pl" record here yet (its character list hasn't synced): use the player id
+		-- on its own addon signups, so its game calendar answer isn't counted as a second person
+		-- (Thau on the Dec 9 BD, 2026-12-08)
+		for _, r in pairs(s.recs) do
+			if not r.del and r.k == "su" and type(r.pl) == "string" and r.pl:sub(1, 2) ~= "c:" and r.ch then
+				local ck = EVC.Key(r.ch)
+				if not idx.charToPl[ck] then idx.charToPl[ck] = r.pl end
+			end
+		end
 		-- a character that signed up by chat and later with the addon: keep the addon signup
 		for _, bucket in pairs(idx.su) do
 			local chatIds = {}

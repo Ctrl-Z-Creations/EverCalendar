@@ -1,5 +1,10 @@
 # EverCalendar
 
+## v0.5.3 (beta)
+
+- Players who signed up on the game calendar without a role show a **?** until you pick one. Picking it is the right-click menu's **Move to Healers / DPS / Tanks**; the hover now says so. Once you've placed them in a role group, the **?** and the "Role not picked yet" line go away (before, they stayed even after placing them).
+- Fixed: a player could show up twice on a roster (for example once in Tanks and once in DPS) when their answer was also on the game calendar and their character list hadn't reached your copy yet. Their game calendar answer is now matched to their own signup.
+
 ## v0.5.2 (beta)
 
 - **Moving an event now moves its game calendar copy in place** when you're the one who put it on the game calendar. Change the time with Edit Event (or the time in the event form) and the game event moves to the new time; everyone who signed up there stays signed up, with no reposting and no re-signing.

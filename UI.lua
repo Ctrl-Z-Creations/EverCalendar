@@ -2249,7 +2249,12 @@ local function NameLine(parent)
 		if p.at and p.at > 0 and p.slot then tt:AddLine("Accepted " .. EVC.FmtDay(p.at) .. " " .. EVC.FmtTime(p.at), DIM[1], DIM[2], DIM[3]) end
 		if p.src == "chat" then tt:AddLine("Signed up through guild chat", DIM[1], DIM[2], DIM[3]) end
 		if p.src == "cal" then tt:AddLine("Signed up on the game calendar", DIM[1], DIM[2], DIM[3]) end
-		if p.noRole then tt:AddLine("Role not picked yet - right-click to set it", 1, 0.6, 0.2) end
+		-- "?" players (game calendar signups with no known role): placing them in a role group is picking it
+		if p.noRole and not (p.manual and p.slot == "R" and p.role) then
+			local opts = {}
+			for _, R in ipairs(EVC.ClassRoles(p.cl) or {}) do opts[#opts + 1] = EVC.ROLE_PLURAL[R] end
+			tt:AddLine("Role not picked yet - right-click and choose " .. (#opts > 0 and ("Move to " .. table.concat(opts, " / ")) or "a role"), 1, 0.6, 0.2)
+		end
 		if self.attText then tt:AddLine("Attendance: " .. self.attText, 1, 1, 1) end
 		if self.inGroup then tt:AddLine("In your group", GOOD[1], GOOD[2], GOOD[3]) end
 		if EVC.CanManage(EVC.viewEvent) then tt:AddLine("Right-click to move", DIM[1], DIM[2], DIM[3]) end
@@ -2285,7 +2290,7 @@ local function FillLine(b, p, att, header, group)
 	end
 	b.hdrLine:Hide()
 	b.p = p
-	local mark = (p.noRole and "|cffff9933?|r" or "") .. (p.manual and "|cffe8b04b*|r" or "") .. ((p.slot == "R" and p.pos and p.pos > 1) and "|cff80c0ff~|r" or "")
+	local mark = ((p.noRole and not (p.manual and p.slot == "R" and p.role)) and "|cffff9933?|r" or "") .. (p.manual and "|cffe8b04b*|r" or "") .. ((p.slot == "R" and p.pos and p.pos > 1) and "|cff80c0ff~|r" or "")
 	local r, g, bl = EVC.ClassColor(p.cl)
 	-- online: bright; offline: dimmed; on an alt: bright with a small "alt" tag
 	local who, how = EVC.OnlineAs(p.pl, p.ch)
@@ -2394,7 +2399,7 @@ local function BuildDetail(p)
 		tt:AddLine("|TInterface\\RaidFrame\\ReadyCheck-Ready:14|t  In your group right now", 1, 1, 1)
 		tt:AddLine("|cffe8b04b*|r  Placed by the leader (not automatic)", 1, 1, 1)
 		tt:AddLine("|cff80c0ff~|r  Playing a flex role (not their first pick)", 1, 1, 1)
-		tt:AddLine("|cffff9933?|r  Role not picked yet (right-click to set it)", 1, 1, 1)
+		tt:AddLine("|cffff9933?|r  Role not picked yet (right-click, Move to a role)", 1, 1, 1)
 		tt:AddLine("|cff9fdf9falt|r  Online on another character", 1, 1, 1)
 		tt:AddLine("Dimmed name  Offline", 0.6, 0.6, 0.6)
 		tt:AddLine("Role icons  The roles they'll play, numbered in order of preference; hover a name for details", 1, 1, 1, true)
