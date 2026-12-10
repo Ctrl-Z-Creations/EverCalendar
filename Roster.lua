@@ -41,7 +41,7 @@ function EVC.Fill(targets, size, signups, pins)
 			if tgt[r] ~= nil then roles[#roles + 1] = r end
 		end
 		if #roles == 0 then roles = { "D" } end
-		local p = { pl = s.pl, ch = s.ch, cl = s.cl, roles = roles, at = s.at or s.st0 or 0, st0 = s.st0 or 0, src = s.src, rec = s, noRole = s.noRole }
+		local p = { pl = s.pl, ch = s.ch, cl = s.cl, roles = roles, at = s.at or s.st0 or 0, st0 = s.st0 or 0, src = s.src, rec = s, noRole = (s.noRole and not (type(s.roles) == "table" and #s.roles > 0)) or nil }
 		if s.st == "A" then accepted[#accepted + 1] = p
 		elseif s.st == "T" then res.tent[#res.tent + 1] = p
 		elseif s.st == "D" then res.decl[#res.decl + 1] = p end

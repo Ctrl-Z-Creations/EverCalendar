@@ -208,6 +208,21 @@ local function Build()
 		if benchMe then put({ k = "pin", id = "pin:" .. firstBD.id .. ":" .. benchMe.pl, ev = firstBD.id, pl = benchMe.pl, ch = benchMe.ch, slot = "B", role = false }, MEMBERS[1][1], now - 7200) end
 		if tankMe then put({ k = "pin", id = "pin:" .. firstBD.id .. ":" .. tankMe.pl, ev = firstBD.id, pl = tankMe.pl, ch = tankMe.ch, slot = "R", role = "T" }, MEMBERS[1][1], now - 7000) end
 	end
+	-- two guests from a partner guild on the first Barrow Deeps (added by hand, 2026-12-09):
+	-- a Mage (one role: takes a DPS slot or waits) and a Druid (several roles: benched for the leader to place)
+	if firstBD then
+		local gby = MEMBERS[1][1]
+		local function guest(name, cl, roles, pin, ago, note)
+			local pid = "g:" .. EVC.Key(name)
+			put({ k = "su", id = "su:" .. firstBD.id .. ":" .. pid, ev = firstBD.id, pl = pid, ch = name, cl = cl, roles = roles,
+				st = "A", st0 = now - ago, at = now - ago, src = "guest", guest = true, addedBy = gby, note = note }, gby, now - ago)
+			if pin then put({ k = "pin", id = "pin:" .. firstBD.id .. ":" .. pid, ev = firstBD.id, pl = pid, ch = name, slot = "B", role = false }, gby, now - ago) end
+			put({ k = "gst", id = "gst:" .. EVC.Key(name), name = name, cl = cl, pref = roles[1] or "?", note = note, last = now - ago }, gby, now - ago)
+		end
+		guest("Corvin-Ironvale", "MAGE", { "D" }, false, 5400, "from Iron Vigil")
+		guest("Lysa-Ironvale", "DRUID", { "H", "T", "D" }, true, 5000, "from Iron Vigil")
+		put({ k = "gst", id = "gst:" .. EVC.Key("Bram-Ironvale"), name = "Bram-Ironvale", cl = "WARRIOR", pref = "T", note = "pug", last = now - 8 * 86400 }, gby, now - 8 * 86400)
+	end
 	-- pretend you've started inviting for the first Barrow Deeps: most of its raid has joined your group
 	d.inGroup = { [EVC.Key(realMe)] = true }
 	if firstBD then

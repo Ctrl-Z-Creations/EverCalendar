@@ -346,6 +346,7 @@ function EVC.Changed()
 		if EVC.Refresh then EVC.Refresh() end
 		if EVC.UpdateMinimap then EVC.UpdateMinimap() end
 		if EVC.CheckMoves then EVC.CheckMoves() end
+		if EVC.AddPlayerPopRefresh then EVC.AddPlayerPopRefresh() end
 	end)
 end
 

@@ -421,6 +421,7 @@ function EVC.GameRosterState(ev)
 	for _, x in ipairs(inv.list) do byName[EVC.Key(x.name)] = x end
 	local r = EVC.RosterFor(ev)
 	local function check(p, want)
+		if EVC.IsGuest(p) then return end -- guests can't be on a guild event
 		local x = p.ch and byName[EVC.Key(p.ch)]
 		if not x then
 			local t = (p.src == "cal") and info.missingGame or info.missing
@@ -478,6 +479,7 @@ function EVC.GamePostRoster(ev)
 	for _, x in ipairs(inv.list) do byName[EVC.Key(x.name)] = x end
 	local set, missing, errs = 0, 0, 0
 	local function apply(p, want)
+		if EVC.IsGuest(p) then return end
 		local x = p.ch and byName[EVC.Key(p.ch)]
 		if not x then missing = missing + 1 return end
 		if not x.index then return end

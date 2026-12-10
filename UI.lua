@@ -2184,8 +2184,14 @@ local function RosterMenu(anchor, ev, p)
 	end
 	entries[#entries + 1] = { text = "Move to Bench", value = { "B" }, checked = p.slot == "B" }
 	if p.manual then entries[#entries + 1] = { text = "Back to Auto Placement", value = { "auto" } } end
+	-- guests and people added by hand can be taken off this night
+	local rec = p.rec or {}
+	if EVC.IsGuest(p) or (rec.addedBy and p.src == "staff") then
+		entries[#entries + 1] = { text = "|cffff8070Remove from Event|r", value = { "remove" } }
+	end
 	ShowPick(anchor, entries, function(v)
 		if v[1] == "invite" then EVC.InviteOne(who) return end
+		if v[1] == "remove" then EVC.RemoveFromEvent(ev, p) return end
 		EVC.Pin(ev, p.pl, p.ch, v[1], v[2], v[3])
 	end, 200)
 end
@@ -2249,6 +2255,14 @@ local function NameLine(parent)
 		if p.at and p.at > 0 and p.slot then tt:AddLine("Accepted " .. EVC.FmtDay(p.at) .. " " .. EVC.FmtTime(p.at), DIM[1], DIM[2], DIM[3]) end
 		if p.src == "chat" then tt:AddLine("Signed up through guild chat", DIM[1], DIM[2], DIM[3]) end
 		if p.src == "cal" then tt:AddLine("Signed up on the game calendar", DIM[1], DIM[2], DIM[3]) end
+		-- guests and people added by hand
+		local rec = p.rec or {}
+		if EVC.IsGuest(p) then
+			tt:AddLine("Guest (not in the guild)" .. (rec.note and (" - " .. rec.note) or ""), 0.5, 0.76, 1, true)
+		end
+		if rec.addedBy and (p.src == "guest" or p.src == "staff") then
+			tt:AddLine("Added by " .. EVC.Display(rec.addedBy), DIM[1], DIM[2], DIM[3])
+		end
 		-- "?" players (game calendar signups with no known role): placing them in a role group is picking it
 		if p.noRole and not (p.manual and p.slot == "R" and p.role) then
 			local opts = {}
@@ -2296,6 +2310,7 @@ local function FillLine(b, p, att, header, group)
 	local who, how = EVC.OnlineAs(p.pl, p.ch)
 	b.onlineAs, b.onlineHow = who, how
 	if how == "alt" then mark = mark .. " |cff9fdf9falt|r" end
+	if EVC.IsGuest(p) then mark = mark .. " |cff7fc3ffG|r" end
 	b.name:SetText(EVC.Display(p.ch) .. (mark ~= "" and (" " .. mark) or ""))
 	b.name:SetTextColor(r, g, bl)
 	b:SetAlpha(how == "off" and 0.4 or 1)
@@ -2401,6 +2416,7 @@ local function BuildDetail(p)
 		tt:AddLine("|cff80c0ff~|r  Playing a flex role (not their first pick)", 1, 1, 1)
 		tt:AddLine("|cffff9933?|r  Role not picked yet (right-click, Move to a role)", 1, 1, 1)
 		tt:AddLine("|cff9fdf9falt|r  Online on another character", 1, 1, 1)
+		tt:AddLine("|cff7fc3ffG|r  Guest (not in the guild)", 1, 1, 1)
 		tt:AddLine("Dimmed name  Offline", 0.6, 0.6, 0.6)
 		tt:AddLine("Role icons  The roles they'll play, numbered in order of preference; hover a name for details", 1, 1, 1, true)
 	end)
@@ -2623,7 +2639,7 @@ local function BuildDetail(p)
 	p.comp:SetWordWrap(false)
 	p.legend = Text(p, "GameFontHighlightSmall", DIM[1], DIM[2], DIM[3])
 	p.legend:SetPoint("BOTTOMLEFT", 2, 6)
-	p.legend:SetText("|TInterface\\RaidFrame\\ReadyCheck-Ready:13|t in your group   |cffe8b04b*|r placed by leader   |cff80c0ff~|r flex role   |cffff9933?|r role not picked   numbers = role preference")
+	p.legend:SetText("|TInterface\\RaidFrame\\ReadyCheck-Ready:13|t in your group   |cffe8b04b*|r placed by leader   |cff80c0ff~|r flex role   |cffff9933?|r role not picked   |cff7fc3ffG|r guest   numbers = role preference")
 	p.actions = {}
 	local function act(key, text, w, fn, tip)
 		local b = ActionButton(p, text, w, 22)
@@ -2634,6 +2650,9 @@ local function BuildDetail(p)
 		return b
 	end
 	act("invite", "Invite Roster", 110, function() EVC.InviteRoster(EVC.viewEvent, "raid") end, "Invites everyone placed on the roster. The bench stays out.")
+	-- add a guild member or a guest to this night by hand (AddPlayer.lua)
+	act("addBtn", "+ Add Player", 116, function() if EVC.AddPlayerPop then EVC.AddPlayerPop(EVC.viewEvent) end end,
+		"Put a guild member on this night by hand, or add a guest from outside the guild (pugs, a partner guild). This night only.")
 	act("leaderBtn", "Leader", 80, function(self)
 		local ev = EVC.viewEvent
 		-- anyone in the guild (like the schedule form); people going tonight first, marked "going"
@@ -2658,9 +2677,9 @@ local function BuildDetail(p)
 		for _, it in ipairs(rest) do entries[#entries + 1] = it end
 		ShowPick(self, entries, function(v) EVC.EditEvent(ev, { leader = v }) end, 200)
 	end, "This night's leader can manage it (slots, moves, invites) even without an officer or Raid Leader rank. Pick anyone in the guild; people going tonight are listed first.")
-	act("lenBtn", "Edit Event", 90, function() EVC.EditEventPop(EVC.viewEvent) end,
+	act("lenBtn", "Edit Event", 86, function() EVC.EditEventPop(EVC.viewEvent) end,
 		"Change this night's date, start time, length or location.")
-	act("resetBtn", "Reset Slots", 106, function()
+	act("resetBtn", "Reset Slots", 96, function()
 		EVC.EditEvent(EVC.viewEvent, { t = false })
 	end, "Go back to the weekly event's role slots for this night.")
 	act("cancelBtn", "Cancel Event", 120, function()
@@ -2779,7 +2798,7 @@ local function RefreshDetail(p)
 	p.code:SetText((ev.title and (ev.name .. " (" .. ev.code .. ")") or ev.code) .. "  -  " .. EVC.TYPE_NAME[ev.type or "raid"] .. ", " .. sizeText .. slots .. cal)
 	-- a long custom name pushes the game calendar note down to the Where / Leader line
 	local calLow = false
-	if cal ~= "" and (p:GetWidth() or 0) > 0 and p.title:GetStringWidth() + p.code:GetStringWidth() + 10 > p:GetWidth() - 96 - 100 then
+	if cal ~= "" and (p:GetWidth() or 0) > 0 and p.title:GetStringWidth() + p.code:GetStringWidth() + 10 > p:GetWidth() - 96 - 100 - (EVC.CanManage(ev) and (ev.tLevel == "event" and 200 or 100) or 0) then
 		p.code:SetText((ev.title and (ev.name .. " (" .. ev.code .. ")") or ev.code) .. "  -  " .. EVC.TYPE_NAME[ev.type or "raid"] .. ", " .. sizeText .. slots)
 		calLow = true
 	end
@@ -2791,9 +2810,19 @@ local function RefreshDetail(p)
 	-- where and who, on their own line under the date
 	local parts = {}
 	if ev.zone then parts[#parts + 1] = "Where: |cffffffff" .. ev.zone .. "|r" end
-	if ev.leader then parts[#parts + 1] = "Leader: |cffffffff" .. EVC.Display(ev.leader) .. "|r" end
+	-- officers and Raid Leader ranks get a clickable "Leader: <name>" button on this line instead
+	local leaderAsBtn = EVC.CanRunNights() and not ev.cancelled
+	if ev.leader and not leaderAsBtn then parts[#parts + 1] = "Leader: |cffffffff" .. EVC.Display(ev.leader) .. "|r" end
 	if calLow then parts[#parts + 1] = cal:gsub("^%s+", "") end
 	p.sub2:SetText(table.concat(parts, "      "))
+	p.leaderBtn.inLine = leaderAsBtn
+	if leaderAsBtn then
+		p.leaderBtn:SetText(ev.leader and ("Leader: " .. EVC.Display(ev.leader)) or "Set a Leader")
+		p.leaderBtn:SetSize(math.max(90, (p.leaderBtn.text:GetStringWidth() or 80) + 26), 18)
+		p.leaderBtn:ClearAllPoints()
+		if #parts > 0 then p.leaderBtn:SetPoint("LEFT", p.sub2, "LEFT", (p.sub2:GetStringWidth() or 0) + 16, 0)
+		else p.leaderBtn:SetPoint("LEFT", p.sub2, "LEFT", 0, 0) end
+	end
 	local news = EVC.viewNews and EVC.viewNews.id == ev.id and EVC.viewNews.lines
 	p.news.ev, p.news.lines = ev, news or nil
 	if news then
@@ -2801,6 +2830,7 @@ local function RefreshDetail(p)
 		p.news:SetWidth((p.news.text:GetStringWidth() or 80) + 4)
 		p.news:ClearAllPoints()
 		local w = #parts > 0 and (p.sub2:GetStringWidth() or 0) + 24 or 0
+		if leaderAsBtn then w = w + p.leaderBtn:GetWidth() + (#parts > 0 and 0 or 12) end
 		p.news:SetPoint("LEFT", p.sub2, "LEFT", w, 0)
 		p.news:Show()
 	else
@@ -3042,12 +3072,17 @@ local function RefreshDetail(p)
 	p.comp:SetText((#parts > 0 and table.concat(parts, "  ") or "|cff999999Nobody going yet|r") .. attNote)
 
 	-- leader buttons, right-aligned along the bottom
+	-- right to left: Delete Event, Cancel Event, Post / Update Roster, Invite Roster, Add Player
+	-- (Edit Event, Reset Slots and Leader sit in the header, 2026-12-09)
 	local shown = {}
+	local head = {}
 	if manage then
-		shown = { p.cancelBtn, p.lenBtn, p.leaderBtn, p.invite }
+		shown = { p.cancelBtn, p.invite, p.addBtn }
+		head = { p.lenBtn }
+		p.addBtn:SetEnabledLook(not ev.cancelled)
 		local gstate = (not ev.cancelled) and EVC.GameRosterState and EVC.GameRosterState(ev)
 		if gstate then
-			table.insert(shown, 1, p.postBtn)
+			table.insert(shown, 2, p.postBtn)
 			p.postBtn:SetText(gstate == "unposted" and "Post to Calendar" or gstate == "posted" and "Roster Posted" or "Update Roster")
 			if gstate == "unposted" then
 				p.postBtn:SetEnabledLook(EVC.GameCanPost(ev) and true or false)
@@ -3056,7 +3091,7 @@ local function RefreshDetail(p)
 				p.postBtn:SetAlpha(gstate == "posted" and 0.6 or 1) -- matches: quieter, still clickable
 			end
 		end
-		if ev.tLevel == "event" and ev.roles then table.insert(shown, 2, p.resetBtn) end
+		if ev.tLevel == "event" and ev.roles then head[#head + 1] = p.resetBtn end
 		-- one-time events can be deleted right here (officers and Raid Leaders)
 		if ev.rule and ev.rule.date and EVC.CanRunNights() then table.insert(shown, 1, p.delBtn) end
 		p.cancelBtn:SetText(ev.cancelled and "Restore Event" or "Cancel Event")
@@ -3067,6 +3102,16 @@ local function RefreshDetail(p)
 		p.leaderBtn:SetEnabledLook(officer)
 	end
 	for _, b in ipairs(p.actions) do b:Hide() end
+	-- header buttons, right to left from the Symbols key: Edit Event, then Reset Slots
+	local hprev = p.keyBtn
+	for _, b in ipairs(head) do
+		b:SetHeight(20)
+		b:ClearAllPoints()
+		b:SetPoint("RIGHT", hprev, "LEFT", hprev == p.keyBtn and -12 or -6, 0)
+		b:Show()
+		hprev = b
+	end
+	if manage and p.leaderBtn.inLine then p.leaderBtn:Show() end
 	local prev
 	for _, b in ipairs(shown) do
 		b:ClearAllPoints()
@@ -5226,3 +5271,11 @@ end
 function EVC.Toggle()
 	if main and main:IsShown() then main:Hide() else EVC.Show() end
 end
+
+-- helpers for AddPlayer.lua (a table field, not new locals). Not EVC.UIK: Holidays' helpers use that name.
+EVC.UIKit = {
+	Card = Card, Text = Text, ActionButton = ActionButton, FilterButton = FilterButton, HintBox = HintBox,
+	ScrollBar = ScrollBar, Tip = Tip, ShowPick = ShowPick,
+	GOLD = GOLD, DIM = DIM, GOOD = GOOD,
+	Main = function() return main end,
+}

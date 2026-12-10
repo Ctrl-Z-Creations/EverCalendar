@@ -26,5 +26,6 @@ Holidays.lua
 Seen.lua
 Decor.lua
 UI.lua
+AddPlayer.lua
 Minimap.lua
 Options.lua

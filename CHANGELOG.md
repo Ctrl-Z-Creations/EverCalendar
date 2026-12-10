@@ -1,5 +1,16 @@
 # EverCalendar
 
+## v0.6.0 (beta, not released yet)
+
+- **Add Player:** a new button on the event page lets the Guild Master, officers, Raid Leader ranks and that night's leader put people on one night by hand.
+  - **Guild tab:** search the guild roster by name, class, rank or level (60, 50-60, 55+) and add a member with the role they'll play, or **? Not sure** (they get a **?** until you place them). If they answer themselves later, their own answer replaces yours.
+  - **Guest tab:** add someone from outside the guild (a pug, or a player from another guild joining a bigger raid): name (and realm if it's not yours), class, an optional note, and their preferred role. Guests show a blue **G** on the roster.
+  - Guests go into the role you pick if a slot is open there, otherwise onto the bench. Pick **? Not sure** and they go on the bench for the leader to place with right-click, Move to <role>. Classes with one role (Mage, Rogue, Warlock, Hunter) don't need a pick. The form tells you where they'll land before you add them.
+  - **Recent guests** are shared with the guild's officers and raid leaders, so a regular from a partner guild is one click to add again next week.
+  - Right-click a guest or someone added by hand to **Remove from Event**.
+- **Event page buttons tidied up:** Edit Event (and Reset Slots, when this night's slots were changed) moved next to the event title, and the leader is now a clickable **Leader: <name>** button under the date. The bottom row is Add Player, Invite Roster, Update Roster, Cancel Event and Delete Event.
+- Guests are left out of the game calendar checks (they can't be on a guild event).
+
 ## v0.5.3 (beta)
 
 - Players who signed up on the game calendar without a role show a **?** until you pick one. Picking it is the right-click menu's **Move to Healers / DPS / Tanks**; the hover now says so. Once you've placed them in a role group, the **?** and the "Role not picked yet" line go away (before, they stayed even after placing them).

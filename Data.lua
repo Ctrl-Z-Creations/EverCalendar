@@ -506,6 +506,9 @@ function EVC.Authorized(r, old)
 		end
 		return true
 	end
+	if k == "gst" then -- shared recent guests: officers, Raid Leader ranks, or a night's leader
+		return EVC.CanRunNights(by) or EVC.LeadsANight(by)
+	end
 	if k == "su" then
 		if EVC.Key(r.ch) == EVC.Key(by) then return true end
 		local pl = EVC.Get("pl:" .. tostring(r.pl))
@@ -525,7 +528,14 @@ function EVC.Describe(r, old)
 	if k == "su" then
 		local st = r.st == "A" and "accepted" or r.st == "T" and "is tentative for" or "declined"
 		local ev = EVC.EventById(r.ev)
-		return string.format("%s %s %s", EVC.Short(r.ch), st, ev and (ev.code .. " " .. EVC.FmtDay(ev.start)) or "a raid")
+		local where = ev and (ev.code .. " " .. EVC.FmtDay(ev.start)) or "a raid"
+		if r.del then return string.format("removed %s from %s", EVC.Short(r.ch), where) end
+		if r.addedBy and not (old and not old.del) then
+			return string.format("added %s%s to %s", r.guest and "guest " or "", EVC.Short(r.ch), where)
+		end
+		return string.format("%s %s %s", EVC.Short(r.ch), st, where)
+	elseif k == "gst" then
+		return nil -- the recent guests list isn't worth logging
 	elseif k == "pin" then
 		local ev = EVC.EventById(r.ev)
 		local where = r.slot == "B" and "the bench" or EVC.ROLE_PLURAL[r.role or "D"]
@@ -847,12 +857,15 @@ function EVC.BuildIndex()
 		for _, bucket in pairs(idx.su) do
 			local chatIds = {}
 			for pl in pairs(bucket) do
-				if type(pl) == "string" and pl:sub(1, 2) == "c:" then chatIds[#chatIds + 1] = pl end
+				local pre = type(pl) == "string" and pl:sub(1, 2)
+				if pre == "c:" or pre == "g:" then chatIds[#chatIds + 1] = pl end
 			end
+			-- also a guest who has since joined the guild and has a character list ("pl" record)
 			for _, pl in ipairs(chatIds) do
 				local r = bucket[pl]
 				do
 					local owner = idx.charToPl[pl:sub(3)]
+					if owner == pl or (owner and owner:sub(1, 2) == "g:") then owner = nil end
 					if owner then
 						local real = bucket[owner]
 						bucket[pl] = nil
@@ -927,7 +940,7 @@ end
 -- ---------- signup API ----------
 -- status: "A" accept, "T" tentative, "D" decline
 -- at0 (optional): when they first answered, e.g. a game calendar signup copied into EverCalendar keeps its place in line
-function EVC.SignUp(ev, status, char, class, roles, src, pid, at0)
+function EVC.SignUp(ev, status, char, class, roles, src, pid, at0, extra)
 	pid = pid or EVC.MyPlayerId()
 	local id = "su:" .. ev.id .. ":" .. pid
 	local old = EVC.Get(id)
@@ -942,6 +955,12 @@ function EVC.SignUp(ev, status, char, class, roles, src, pid, at0)
 		st0 = (old and old.st0) or at0 or now,
 		src = src or "addon",
 	}
+	-- extra fields (guests / added by hand): note, addedBy, noRole, guest; a normal answer clears them
+	if extra then
+		for k, v in pairs(extra) do f[k] = v end
+	elseif old and (old.addedBy or old.noRole) then
+		f.addedBy, f.noRole = false, false
+	end
 	if status == "A" then
 		f.at = (old and old.st == "A" and old.at) or at0 or now -- place in line = when you accepted
 	else
@@ -964,6 +983,113 @@ function EVC.EditEvent(ev, fields)
 	return EVC.Write("ev", "ev:" .. ev.id, fields)
 end
 
+-- ---------- adding players by hand (officers, Raid Leader ranks, the night's leader) ----------
+-- Guild members are added under their own player id (PlayerOf), so their own answer later replaces it.
+-- Guests (not in the guild) get "g:<name-realm>" ids. Both are ordinary signups ("su"), which older
+-- versions already accept from these ranks; "addedBy", "note", "guest" and "noRole" ride along.
+EVC.GUEST_KEEP_DAYS = 90
+
+function EVC.IsGuestId(pl) return type(pl) == "string" and pl:sub(1, 2) == "g:" end
+function EVC.IsGuest(p) return p and (EVC.IsGuestId(p.pl) or (p.rec and p.rec.guest)) and true or false end
+
+-- is this player the named leader of any event from yesterday to 60 days out?
+function EVC.LeadsANight(name)
+	local key = EVC.Key(name)
+	local now = EVC.Now()
+	for _, ev in ipairs(EVC.Events(now - 86400, now + 60 * 86400)) do
+		if ev.leader and EVC.Key(ev.leader) == key then return true end
+	end
+	return false
+end
+
+-- role list for someone added by hand: the picked role first, then the class's others;
+-- pref "?" (not sure) = no roles yet, shown with a ? like game calendar signups
+local function HandRoles(class, pref, others)
+	if pref == "?" or not pref then return {}, true end
+	local list = { pref }
+	if others then
+		for _, r in ipairs(EVC.ClassRoles(class)) do if r ~= pref then list[#list + 1] = r end end
+	end
+	return list, false
+end
+
+-- a guild member: name as in the guild roster, class token, pref "T" / "H" / "D" / "?"
+function EVC.AddMember(ev, name, class, pref)
+	if not (ev and name and EVC.CanManage(ev)) then return nil end
+	local pid = EVC.PlayerOf(name)
+	local have = EVC.Signups(ev.id)[pid]
+	if have and have.st then return nil, "already answered" end
+	local roles, noRole = HandRoles(class, pref, false)
+	if noRole then
+		local last = EVC.SuggestRoles(name, class)
+		if last and #last > 0 then roles, noRole = last, false end
+	end
+	return EVC.SignUp(ev, "A", EVC.Full(name), class, roles, "staff", pid, nil,
+		{ addedBy = EVC.Me(), noRole = noRole or false, guest = false, note = false })
+end
+
+-- a guest: "Name Realm", "Name-Realm" or just "Name" (= your realm)
+-- one-role classes take an open slot in that role (else wait on the bench like anyone);
+-- classes with several roles take an open slot in the picked role, else (or "? Not sure") the bench
+function EVC.AddGuest(ev, name, class, pref, note)
+	if not (ev and EVC.CanManage(ev)) then return nil end
+	name = type(name) == "string" and name:gsub("^%s+", ""):gsub("%s+$", "") or ""
+	if name == "" or not class or not EVC.CLASS_ROLES[class] then return nil, "needs a name and a class" end
+	local full = EVC.Full(name)
+	if not full then return nil, "needs a name" end
+	full = full:gsub("^%l", string.upper)
+	if EVC.Member(full) then return nil, "member" end
+	local pid = "g:" .. EVC.Key(full)
+	local classRoles = EVC.ClassRoles(class)
+	-- is a slot open in the role they'll play? (checked before they're added)
+	local want = #classRoles == 1 and classRoles[1] or pref
+	local open = false
+	if ev.roles and want and want ~= "?" then
+		local ro = EVC.RosterFor(ev)
+		open = ro.targets and ro.targets[want] and ro.count[want] < ro.targets[want] and ro.total < ro.size or false
+	end
+	local roles, noRole = HandRoles(class, #classRoles == 1 and classRoles[1] or pref, true)
+	note = EVC.CleanNote and EVC.CleanNote(note or ""):gsub("\n", " "):sub(1, 40) or ""
+	local r = EVC.SignUp(ev, "A", full, class, roles, "guest", pid, nil,
+		{ addedBy = EVC.Me(), guest = true, noRole = noRole or false, note = note ~= "" and note or false })
+	if not r then return nil end
+	-- several roles: the picked role if a slot is open there, else the bench ("? Not sure" = bench);
+	-- one role: no pin, so they take an open slot or wait on the bench like anyone (Seth, 2026-12-09)
+	if ev.roles and #classRoles > 1 and not open then EVC.Pin(ev, pid, full, "B") end
+	EVC.SaveGuest(full, class, pref, note)
+	return r
+end
+
+-- take someone off one night (guests and people added by hand; staff can remove anyone's signup)
+function EVC.RemoveFromEvent(ev, p)
+	if not (ev and p and p.pl and EVC.CanManage(ev)) then return nil end
+	local id = "su:" .. ev.id .. ":" .. p.pl
+	local rec = EVC.Get(id)
+	if not rec then return nil end
+	local r = EVC.Write("su", id, { del = true })
+	if r and EVC.Pins(ev.id)[p.pl] then EVC.Pin(ev, p.pl, p.ch, "auto") end
+	return r
+end
+
+-- shared recent guests ("gst:<name-realm key>")
+function EVC.SaveGuest(full, class, pref, note)
+	local id = "gst:" .. EVC.Key(full)
+	return EVC.Write("gst", id, { name = full, cl = class, pref = pref or false, note = (note and note ~= "") and note or false, last = EVC.Now() })
+end
+
+function EVC.RecentGuests()
+	local list = {}
+	for _, r in ipairs(EVC.Each("gst")) do
+		if type(r.name) == "string" and not EVC.Member(r.name) then list[#list + 1] = r end
+	end
+	table.sort(list, function(a, b) return (a.last or 0) > (b.last or 0) end)
+	return list
+end
+
+function EVC.ForgetGuest(id)
+	if EVC.Get(id) then return EVC.Write("gst", id, { del = true }) end
+end
+
 -- ---------- housekeeping ----------
 -- drop signups / pins / overrides of raids more than 60 days old (attendance kept 180 days)
 function EVC.Prune()
@@ -981,6 +1107,7 @@ function EVC.Prune()
 		local evId = r.ev or (r.k == "ev" and id:sub(4))
 		if (r.k == "su" or r.k == "pin" or r.k == "ev") and old(evId, 60) then s.recs[id] = nil; n = n + 1
 		elseif r.k == "att" and old(evId, 180) then s.recs[id] = nil; n = n + 1
+		elseif r.k == "gst" and (r.last or r.mod or 0) < now - EVC.GUEST_KEEP_DAYS * 86400 then s.recs[id] = nil; n = n + 1
 		elseif r.k == "rule" and type(r.date) == "string" and old(id .. ":" .. r.date, 60) then s.recs[id] = nil; n = n + 1
 		elseif r.k == "rule" and not r.date and type(r.last) == "string" and old(id .. ":" .. r.last, 180) then s.recs[id] = nil; n = n + 1 end
 	end
