@@ -1,6 +1,10 @@
 # EverCalendar
 
-## v0.6.0 (beta, not released yet)
+## v0.6.1 (beta)
+
+- Fixed: on an event with no location, the **Set a Leader** / **Leader: <name>** button overlapped the date line on the event page. It now sits on its own line under the date.
+
+## v0.6.0 (beta)
 
 - **Add Player:** a new button on the event page lets the Guild Master, officers, Raid Leader ranks and that night's leader put people on one night by hand.
   - **Guild tab:** search the guild roster by name, class, rank or level (60, 50-60, 55+) and add a member with the role they'll play, or **? Not sure** (they get a **?** until you place them). If they answer themselves later, their own answer replaces yours.

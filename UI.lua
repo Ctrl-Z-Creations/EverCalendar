@@ -2820,8 +2820,9 @@ local function RefreshDetail(p)
 		p.leaderBtn:SetText(ev.leader and ("Leader: " .. EVC.Display(ev.leader)) or "Set a Leader")
 		p.leaderBtn:SetSize(math.max(90, (p.leaderBtn.text:GetStringWidth() or 80) + 26), 18)
 		p.leaderBtn:ClearAllPoints()
-		if #parts > 0 then p.leaderBtn:SetPoint("LEFT", p.sub2, "LEFT", (p.sub2:GetStringWidth() or 0) + 16, 0)
-		else p.leaderBtn:SetPoint("LEFT", p.sub2, "LEFT", 0, 0) end
+		-- anchored by its top under the date line: an empty sub2 has no height, so centering on it
+		-- pushed the button up into the date (2026-12-10)
+		p.leaderBtn:SetPoint("TOPLEFT", p.sub, "BOTTOMLEFT", #parts > 0 and (p.sub2:GetStringWidth() or 0) + 16 or 0, -2)
 	end
 	local news = EVC.viewNews and EVC.viewNews.id == ev.id and EVC.viewNews.lines
 	p.news.ev, p.news.lines = ev, news or nil
@@ -2831,7 +2832,7 @@ local function RefreshDetail(p)
 		p.news:ClearAllPoints()
 		local w = #parts > 0 and (p.sub2:GetStringWidth() or 0) + 24 or 0
 		if leaderAsBtn then w = w + p.leaderBtn:GetWidth() + (#parts > 0 and 0 or 12) end
-		p.news:SetPoint("LEFT", p.sub2, "LEFT", w, 0)
+		p.news:SetPoint("TOPLEFT", p.sub, "BOTTOMLEFT", w, -3)
 		p.news:Show()
 	else
 		p.news:Hide()
