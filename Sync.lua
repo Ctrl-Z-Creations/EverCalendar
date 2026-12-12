@@ -111,6 +111,11 @@ local function Pump()
 		if ok then
 			budget = budget - #m.text - 20
 			table.remove(queue, 1)
+		elseif why == 11 then
+			-- 11 = AddOnMessageLockdown (a boss encounter): every send fails until ENCOUNTER_END,
+			-- so wait it out instead of using up the retries and dropping the message
+			m.wait = now + 3
+			break
 		else
 			m.tries = (m.tries or 0) + 1
 			if m.tries > 6 then
@@ -202,6 +207,24 @@ end
 
 local answering = {} -- [requesterKey] = timer handle
 
+-- fingerprint of every record changed after <since>: count + checksum of id / rev / mod.
+-- A hello carries the asker's fingerprint; if mine is the same we already agree and nobody answers.
+-- (Before v0.6.2 every hello - login, /reload, every 15 min per user - got the last 3 days of
+-- records sent to the whole guild again, even when nothing had changed.)
+local HMOD = 2147483647
+function EVC.SyncDigest(s, since)
+	local n, sum = 0, 0
+	for id, r in pairs(s.recs) do
+		if (r.mod or 0) > since then
+			n = n + 1
+			local h = ((r.rev or 0) * 131 + (r.mod or 0)) % HMOD
+			for i = 1, #id do h = (h * 31 + id:byte(i)) % HMOD end
+			sum = (sum + h) % HMOD
+		end
+	end
+	return n, sum
+end
+
 local function HandleHello(msg, sender)
 	local since = tonumber(msg[2]) or 0
 	local p = Peer(sender)
@@ -215,6 +238,11 @@ local function HandleHello(msg, sender)
 			r._unsent = nil
 			EVC.Send({ "R", r })
 		end
+	end
+	-- same records as they have (v0.6.2+ hellos carry a fingerprint)? then there's nothing to send
+	if type(msg[5]) == "number" and type(msg[6]) == "number" then
+		local n, sum = EVC.SyncDigest(s, since)
+		if n == msg[5] and sum == msg[6] then return end
 	end
 	-- do I have anything newer than what they have?
 	local list = {}
@@ -299,7 +327,10 @@ function EVC.SendHello(manual)
 	-- ask for everything changed in the last 3 days before my newest record (clock slack)
 	local since = math.max(0, (s.maxMod or 0) - 3 * 86400)
 	if manual then since = 0 end
-	EVC.Send({ "H", since, EVC.CanRunNights() and 1 or 0, 1 })
+	-- /evc sync asks for everything, so it sends no fingerprint (everyone with records answers)
+	local n, sum
+	if not manual then n, sum = EVC.SyncDigest(s, since) end
+	EVC.Send({ "H", since, EVC.CanRunNights() and 1 or 0, 2, n, sum })
 	if manual then EVC.Print("asked the guild for updates.") end
 end
 

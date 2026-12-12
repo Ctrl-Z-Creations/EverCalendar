@@ -1,5 +1,10 @@
 # EverCalendar
 
+## v0.6.2 (beta)
+
+- **Much less guild sync traffic.** Each time someone logged in, reloaded, or every 15 minutes while they played, EverCalendar sent the whole guild every change from the last 3 days again, even when everyone already had them. A guild with several players online could see hundreds of addon messages an hour. Now a sync request carries a short fingerprint of what the player already has, and nobody answers when it matches. Everyone should update: players on older versions still get (and send) the old full answers.
+- Sync messages sent during a boss encounter (when the game blocks addon messages) now wait until the fight ends instead of being dropped after about 30 seconds.
+
 ## v0.6.1 (beta)
 
 - Fixed: on an event with no location, the **Set a Leader** / **Leader: <name>** button overlapped the date line on the event page. It now sits on its own line under the date.
