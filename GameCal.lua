@@ -64,8 +64,32 @@ local function AnySecret(...)
 	return false
 end
 
+-- The game reads "this month and next" counted from the month its calendar is set to, and that month is
+-- shared with Blizzard's calendar window and every other addon. If it was left on another month (paged
+-- in the game's window, or set by another addon), the scan read the wrong months and every posted event
+-- looked "not on the game calendar" (Thilyl, 2026-12-12). So set it to the realm's current month first.
+-- With the game's window open we leave the player's view alone: if it shows another month, skip the scan
+-- and keep the last good one. Returns false = don't scan now.
+local function PinMonth()
+	if not (C_Calendar.GetMonthInfo and C_Calendar.SetAbsMonth) then return true end
+	local ok, mi = pcall(C_Calendar.GetMonthInfo, 0)
+	if not ok or type(mi) ~= "table" or Secret(mi.month) or Secret(mi.year) then return true end
+	local now = EVC.RealmDate(EVC.Now())
+	if mi.month == now.month and mi.year == now.year then
+		gc.scanMonth = mi.month .. "/" .. mi.year
+		return true
+	end
+	if BlizzardCalendarOpen() then return false end
+	if not pcall(C_Calendar.SetAbsMonth, now.month, now.year) then return true end
+	gc.monthFixed = (gc.monthFixed or 0) + 1
+	gc.monthWas = tostring(mi.month) .. "/" .. tostring(mi.year)
+	gc.scanMonth = now.month .. "/" .. now.year
+	return true
+end
+
 function EVC.GameScan()
 	if not EVC.GameAvailable() then return end
+	if not PinMonth() then return end
 	local list = {}
 	for offset = 0, 1 do
 		for day = 1, 31 do
@@ -140,6 +164,162 @@ local function OpenIs(evId)
 	return true
 end
 
+-- ---------- sharing game calendar signups between addon users (v0.6.3) ----------
+-- Game calendar signups aren't saved or synced: each client reads them from the game event. When one
+-- client can't find the game event (Thilyl, 2026-12-12: "not on the game calendar" while the guild saw
+-- it), its roster missed everyone who signed up only there. Now addon users who can read the game event
+-- share that list (who answered, class, answer, when), never saved, used only while your own game
+-- calendar can't show the event. Traffic stays small:
+--   Q (ask)    { "Q", { [evId] = fingerprint of the list I have, or 0 } }: sent while you look at an
+--              event your game calendar can't find (once a minute), and every 15 min for the next 7 days'
+--              events when your own scan looks broken (found nothing, or the game hid its data)
+--   G (shared) { "G", evId, matchKey, readAt, fingerprint, { { name, class, "A"/"T"/"D", answeredAt }, ... } }
+--              sent to answer a Q whose fingerprint differs, or when a list someone already shared changes.
+--              Whoever answers first wins; others drop their copy when they hear the same list.
+--              fingerprint -1 = the game event is gone.
+-- Anyone in the guild can send one, so it only fills in names for display (marked as read from someone
+-- else's game calendar); your own reading always wins.
+local GONE, ASK_VIEW, ASK_BG, SHARE_GAP = -1, 60, 900, 30
+local share = { known = {}, pending = {}, lastSent = {}, asked = {} }
+gc.shared = {} -- [evId] = { key, t, by, list, fp }
+
+local function Hash(s)
+	local h = 0
+	for i = 1, #s do h = (h * 31 + s:byte(i)) % 2147483647 end
+	return h + 1 -- never 0 ("I have none") or -1 (gone)
+end
+
+local function SnapOf(inv)
+	local list, keys = {}, {}
+	for _, x in ipairs(inv and inv.list or {}) do
+		local st = MAP[x.status]
+		if st and x.mod ~= "CREATOR" and x.name then list[#list + 1] = { x.name, x.class or "", st, x.t or 0 } end
+	end
+	table.sort(list, function(a, b) return EVC.Key(a[1]) < EVC.Key(b[1]) end)
+	for i, e in ipairs(list) do keys[i] = EVC.Key(e[1]) .. ":" .. e[3] end
+	return list, Hash(table.concat(keys, ","))
+end
+
+-- a shared list that still fits this night (same date + time, not long over)
+local function SharedFor(ev)
+	local sh = gc.shared[ev.id]
+	if not sh or sh.key ~= EvKey(ev) then return nil end
+	if EVC.Now() > ev.start + 12 * 3600 then return nil end
+	return sh
+end
+EVC.GameSharedFor = SharedFor
+
+local function SendShare(evId)
+	local p = share.pending[evId]
+	share.pending[evId] = nil
+	if not p or p.heard then return end
+	local ev = EVC.EventById(evId)
+	local g = ev and EVC.GameFind(ev)
+	local inv = gc.invites[evId]
+	if not (g and inv) then return end
+	local list, fp = SnapOf(inv)
+	if not p.force and share.known[evId] == fp then return end
+	share.known[evId] = fp
+	share.lastSent[evId] = GetTime()
+	EVC.Send({ "G", evId, g.key, inv.at or EVC.Now(), fp, list })
+	EVC.Debug("shared " .. #list .. " game calendar signups for " .. evId)
+end
+
+-- send my list for this night soon (at most one every 30 s from me); force = answering someone's ask
+local function QueueShare(evId, force)
+	local p = share.pending[evId]
+	if p then p.force = p.force or force; return end
+	p = { force = force }
+	share.pending[evId] = p
+	local wait = math.max(1, SHARE_GAP - (GetTime() - (share.lastSent[evId] or -1e9)))
+	C_Timer.After(wait + math.random() * 3, function() if share.pending[evId] == p then SendShare(evId) end end)
+end
+
+-- after each full read of a game event: if someone shared this night's list before and mine is now
+-- different (a new signup there), pass the change on; nobody asked = stay quiet
+local function ShareRead(evId)
+	local known = share.known[evId]
+	if not known then return end
+	local _, fp = SnapOf(gc.invites[evId])
+	if fp ~= known then QueueShare(evId, false) end
+end
+
+-- ask for the lists of nights my game calendar can't show (gap = seconds between asks per night)
+local function AskShared(list, gap)
+	if EVC.demo or not EVC.GuildKey() then return end
+	local now, nowT = GetTime(), EVC.Now()
+	local req, n = {}, 0
+	for _, ev in ipairs(list) do
+		if n < 12 and not ev.cancelled and nowT < ev.start + 6 * 3600 and now - (share.asked[ev.id] or -1e9) >= gap then
+			share.asked[ev.id] = now
+			local sh = SharedFor(ev)
+			req[ev.id] = sh and sh.fp or 0
+			n = n + 1
+		end
+	end
+	if n > 0 then EVC.Send({ "Q", req }) end
+end
+
+function EVC.GameOnAsk(msg, sender)
+	local req = msg[2]
+	if type(req) ~= "table" or not EVC.Member(sender) then return end
+	local n = 0
+	for evId, theirs in pairs(req) do
+		n = n + 1
+		if n > 12 then return end
+		local ev = type(evId) == "string" and EVC.EventById(evId)
+		local inv = ev and gc.invites[evId]
+		if inv and EVC.GameFind(ev) then
+			local _, fp = SnapOf(inv)
+			if fp ~= theirs then QueueShare(evId, true) end
+		end
+	end
+end
+
+function EVC.GameOnShared(msg, sender)
+	local evId, key, t, fp, list = msg[2], msg[3], msg[4], msg[5], msg[6]
+	if type(evId) ~= "string" or type(key) ~= "string" or type(t) ~= "number" or type(fp) ~= "number" or type(list) ~= "table" then return end
+	if not EVC.Member(sender) or t > EVC.Now() + 3600 then return end
+	share.known[evId] = fp
+	local p = share.pending[evId]
+	if p and fp ~= GONE then
+		local _, mine = SnapOf(gc.invites[evId])
+		if mine == fp then p.heard = true end -- someone answered with the same list first
+	end
+	local old = gc.shared[evId]
+	if old and old.t > t then return end
+	if fp == GONE then
+		if old and old.key == key then gc.shared[evId] = nil; EVC.Changed() end
+		return
+	end
+	local clean = {}
+	for i, e in ipairs(list) do
+		if i > 80 then break end
+		if type(e) == "table" and type(e[1]) == "string" and #e[1] < 64 and not e[1]:find("|", 1, true)
+			and (e[3] == "A" or e[3] == "T" or e[3] == "D") then
+			local cl = type(e[2]) == "string" and e[2]:match("^%u+$") or ""
+			clean[#clean + 1] = { e[1], cl, e[3], type(e[4]) == "number" and e[4] or 0 }
+		end
+	end
+	gc.shared[evId] = { key = key, t = t, by = EVC.Full(sender) or sender, list = clean, fp = fp }
+	-- my own reading is newer and different: correct it
+	local ev = EVC.EventById(evId)
+	local inv = gc.invites[evId]
+	if ev and inv and EVC.GameFind(ev) and (inv.at or 0) > t then
+		local _, mine = SnapOf(inv)
+		if mine ~= fp then QueueShare(evId, false) end
+	end
+	EVC.Changed()
+end
+
+-- what the event page shows when only someone else's game calendar has the event
+function EVC.GameSharedInfo(ev)
+	if not EVC.GameAvailable() or EVC.GameFind(ev) then return nil end
+	local sh = SharedFor(ev)
+	if not sh then return nil end
+	return { by = sh.by, n = #sh.list, t = sh.t }
+end
+
 -- partial = right after opening, when the game may not have the whole list yet: only add or
 -- update people then, never drop anyone; a full read a moment later settles removals
 local function ReadOpenEvent(partial)
@@ -191,8 +371,9 @@ local function ReadOpenEvent(partial)
 	end
 	local okE, canEdit = pcall(C_Calendar.EventCanEdit)
 	if okE and Secret(canEdit) then canEdit = false end
-	gc.invites[evId] = { list = list, t = GetTime(), canEdit = okE and canEdit or false }
+	gc.invites[evId] = { list = list, t = GetTime(), at = EVC.Now(), canEdit = okE and canEdit or false }
 	EVC.Changed()
+	if not partial then ShareRead(evId) end
 end
 
 -- open the game event for a raid night (no click needed); cb() runs once it's open
@@ -234,7 +415,8 @@ local function Pump()
 	local view = EVC.viewEvent
 	local panel = EVC.panels and EVC.panels.detail
 	if view and panel and panel:IsVisible() then
-		if gc.openId ~= view.id then EVC.GameOpen(view) end
+		-- can't find it on my game calendar: ask whether someone else's shows it (once a minute)
+		if gc.openId ~= view.id and not EVC.GameOpen(view) and not gc.opening then AskShared({ view }, ASK_VIEW) end
 		return
 	end
 	local ev = table.remove(gc.queue, 1)
@@ -248,9 +430,24 @@ function EVC.GameRefresh()
 	EVC.GameScan()
 	gc.queue = {}
 	local now = EVC.Now()
+	local missing = {}
 	for _, ev in ipairs(EVC.Events(now - 6 * 3600, now + 14 * EVC.DAY)) do
-		if EVC.GameFind(ev) then gc.queue[#gc.queue + 1] = ev end
+		if EVC.GameFind(ev) then
+			gc.queue[#gc.queue + 1] = ev
+		elseif ev.start < now + 7 * EVC.DAY then
+			missing[#missing + 1] = ev
+			-- I read this night's game event earlier and shared its list, and now a good scan doesn't find it:
+			-- tell the others it's gone (deleted or moved by hand in the game's calendar)
+			if gc.invites[ev.id] and share.known[ev.id] and share.known[ev.id] ~= GONE and #gc.events > 0
+				and not (gc.secret and GetTime() - gc.secret < 60) then
+				share.known[ev.id] = GONE
+				gc.invites[ev.id] = nil
+				EVC.Send({ "G", ev.id, EvKey(ev), EVC.Now(), GONE, {} })
+			end
+		end
 	end
+	-- my scan looks broken (found no guild events at all, or the game hid its data): ask the guild
+	if #missing > 0 and (#gc.events == 0 or (gc.secret and GetTime() - gc.secret < 600)) then AskShared(missing, ASK_BG) end
 	EVC.Changed()
 end
 
@@ -259,9 +456,17 @@ end
 function EVC.GameSignups(ev)
 	if EVC.demo then return nil end
 	-- only while the game event exists: a deleted one's list can still be in memory this session
-	if not EVC.GameFind(ev) then return nil end
-	local inv = gc.invites[ev.id]
-	if not inv then return nil end
+	local inv = EVC.GameFind(ev) and gc.invites[ev.id]
+	if not inv then
+		-- not on (or not read yet from) my game calendar: use the list another addon user's shows
+		local sh = SharedFor(ev)
+		if not sh then return nil end
+		local out = {}
+		for _, e in ipairs(sh.list) do
+			out[#out + 1] = { ch = e[1], cl = e[2] ~= "" and e[2] or nil, st = e[3], t = e[4] > 0 and e[4] or nil, shared = sh.by }
+		end
+		return out
+	end
 	local out = {}
 	for _, x in ipairs(inv.list) do
 		local st = MAP[x.status]
@@ -319,7 +524,8 @@ function EVC.GameUnpublished()
 	if not EVC.GameAvailable() then return list end
 	local now = EVC.Now()
 	for _, ev in ipairs(EVC.Events(now, now + 14 * EVC.DAY)) do
-		if not ev.cancelled and ev.start > now + 600 and not EVC.GameFind(ev) then list[#list + 1] = ev end
+		-- (someone else's game calendar shows it: posting would make a second copy)
+		if not ev.cancelled and ev.start > now + 600 and not EVC.GameFind(ev) and not SharedFor(ev) then list[#list + 1] = ev end
 	end
 	return list
 end
@@ -388,6 +594,10 @@ function EVC.GameCanPost(ev)
 	local months = (r.year - now.year) * 12 + (r.month - now.month)
 	if months > 1 then return false, "It can be posted from the 1st of the month before it (the game calendar is read this month and next)." end
 	if not EVC.CanRunNights() then return false, "Only officers and Raid Leaders can post events to the game calendar." end
+	local sh = SharedFor(ev)
+	if sh then
+		return false, EVC.Display(sh.by) .. "'s game calendar already shows this event, but yours doesn't. Open and close the game's calendar window, wait a moment and look again (/evc calstatus shows what yours reads). Posting now would make a second copy."
+	end
 	return true
 end
 
@@ -700,6 +910,19 @@ function EVC.GameStatusReport()
 	local g = EVC.GameFind(ev)
 	EVC.Print(string.format("%s %s: on game calendar: %s, open now: %s, opening: %s", ev.name, EVC.FmtDay(ev.start),
 		g and ("yes (\"" .. g.title .. "\" " .. g.key .. ")") or ("no, looking for " .. EvKey(ev)), tostring(gc.openId == ev.id), tostring(gc.opening)))
+	-- what the scan itself read (v0.6.3)
+	local titles = {}
+	for i, e in ipairs(gc.events) do if i <= 6 then titles[#titles + 1] = e.title .. " " .. e.key end end
+	EVC.Print(string.format("scan: month %s + next, %d guild events%s, %ds ago%s%s", tostring(gc.scanMonth or "?"), #gc.events,
+		#titles > 0 and (" (" .. table.concat(titles, ", ") .. (#gc.events > 6 and ", ..." or "") .. ")") or "",
+		math.floor(GetTime() - (gc.lastScan or 0)),
+		gc.monthFixed and string.format("; the calendar was set to %s, put back on this month %d time%s", gc.monthWas or "?", gc.monthFixed, gc.monthFixed == 1 and "" or "s") or "",
+		gc.secret and string.format("; the game hid calendar data %ds ago", math.floor(GetTime() - gc.secret)) or ""))
+	local sh = SharedFor(ev)
+	if sh then
+		EVC.Print(string.format("shared list from %s (read %d min ago): %d answered there%s", EVC.Display(sh.by), math.floor((EVC.Now() - sh.t) / 60), #sh.list,
+			g and " (not used: your own game calendar has it)" or ""))
+	end
 	EVC.Print("can move it in place now: " .. tostring(EVC.GameCanMove(ev)) .. (C_Calendar.UpdateEvent and "" or " (no UpdateEvent)"))
 	local inv = gc.invites[ev.id]
 	if inv then

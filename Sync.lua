@@ -3,6 +3,7 @@
 --   O (offer)   "I'll answer <name>'s hello" - others drop their own answer
 --   R (record)  one record; anyone who hears it merges it (higher rev wins)
 --   D (done)    a guild-chat command was handled (see Chat.lua)
+--   Q / G       ask for / share game calendar signups of a night (v0.6.3, GameCal.lua)
 -- Messages are serialized tables (our own format, parsed safely - never loadstring'd).
 local _, ns = ...
 local EVC = ns.EVC
@@ -278,6 +279,12 @@ local function HandleMessage(msg, sender)
 	elseif kind == "D" then
 		Peer(sender)
 		if EVC.ChatHandled then EVC.ChatHandled(msg[2]) end
+	elseif kind == "G" then -- v0.6.3: someone's game calendar signups for a night (GameCal.lua)
+		Peer(sender)
+		if EVC.GameOnShared then EVC.GameOnShared(msg, sender) end
+	elseif kind == "Q" then -- v0.6.3: someone asks for those
+		Peer(sender)
+		if EVC.GameOnAsk then EVC.GameOnAsk(msg, sender) end
 	end
 end
 

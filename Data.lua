@@ -927,7 +927,8 @@ function EVC.RosterFor(ev)
 		else
 			local roles = EVC.SuggestRoles(g.ch, g.cl)
 			byPl[pl] = { pl = pl, ch = g.ch, cl = g.cl, roles = roles, st = g.st, st0 = g.t or 0,
-				at = g.st == "A" and (g.t or EVC.Now()) or false, src = "cal", noRole = #roles == 0 or nil }
+				at = g.st == "A" and (g.t or EVC.Now()) or false, src = "cal", noRole = #roles == 0 or nil,
+				sharedBy = g.shared } -- read from another addon user's game calendar (v0.6.3)
 		end
 	end
 	local list = {}

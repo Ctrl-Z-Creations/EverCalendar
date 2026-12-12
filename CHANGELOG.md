@@ -1,5 +1,13 @@
 # EverCalendar
 
+## v0.6.3 (beta)
+
+- **Fixed: an event could show "not on the game calendar" for one player while everyone else saw it there.** EverCalendar reads the game calendar starting from the month the game's calendar is set to, and that setting is shared with the game's own calendar window and other addons. If it had been left on another month, EverCalendar looked in the wrong months. It now sets the game calendar to the current month before each read. While the game's calendar window is open on another month, it waits and keeps what it last read.
+- **Game calendar signups now reach players whose game calendar can't show the event.** When your game calendar doesn't show an event that someone else's does, EverCalendar asks the guild, and a player with the addon whose game calendar shows it sends back who signed up there. Those people appear on your roster with a note saying whose game calendar they were read from, and the event page says "on <name>'s game calendar, not yours". Your own game calendar always wins once it shows the event. This list is never saved.
+- Post to Calendar and Publish won't post an event that someone else's game calendar already shows, so a glitch on your side can't create a second copy.
+- `/evc calstatus` now also shows what the game calendar read found: the month, the guild events seen, whether the month had to be reset, whether the game hid calendar data, and any list shared by someone else.
+- Players need v0.6.3 to share or receive these lists. Older versions ignore them.
+
 ## v0.6.2 (beta)
 
 - **Much less guild sync traffic.** Each time someone logged in, reloaded, or every 15 minutes while they played, EverCalendar sent the whole guild every change from the last 3 days again, even when everyone already had them. A guild with several players online could see hundreds of addon messages an hour. Now a sync request carries a short fingerprint of what the player already has, and nobody answers when it matches. Everyone should update: players on older versions still get (and send) the old full answers.

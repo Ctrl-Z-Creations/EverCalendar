@@ -2255,6 +2255,7 @@ local function NameLine(parent)
 		if p.at and p.at > 0 and p.slot then tt:AddLine("Accepted " .. EVC.FmtDay(p.at) .. " " .. EVC.FmtTime(p.at), DIM[1], DIM[2], DIM[3]) end
 		if p.src == "chat" then tt:AddLine("Signed up through guild chat", DIM[1], DIM[2], DIM[3]) end
 		if p.src == "cal" then tt:AddLine("Signed up on the game calendar", DIM[1], DIM[2], DIM[3]) end
+		if p.rec and p.rec.sharedBy then tt:AddLine("Read from " .. EVC.Display(p.rec.sharedBy) .. "'s game calendar (yours isn't showing this event)", 1, 0.69, 0.38, true) end
 		-- guests and people added by hand
 		local rec = p.rec or {}
 		if EVC.IsGuest(p) then
@@ -2784,8 +2785,12 @@ local function RefreshDetail(p)
 	local cal = ""
 	if EVC.GameAvailable and EVC.GameAvailable() then
 		local gi = EVC.GameInfo(ev)
+		local si = not gi and EVC.GameSharedInfo and EVC.GameSharedInfo(ev)
 		if gi then
 			cal = "   |cff80c0ffon the game calendar" .. (gi.read and (" (" .. gi.signups .. " answered there)") or "") .. "|r"
+		elseif si then
+			-- only someone else's game calendar shows it (v0.6.3): their list fills in the roster
+			cal = "   |cffffb060on " .. EVC.Short(si.by) .. "'s game calendar, not yours (" .. si.n .. " answered there)|r"
 		else
 			cal = "   |cff999999not on the game calendar|r"
 		end
