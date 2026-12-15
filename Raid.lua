@@ -50,7 +50,7 @@ function EVC.InviteRoster(ev, which)
 		local r = EVC.RosterFor(ev)
 		local n = 0
 		if which == "bench" then n = #r.bench else n = r.total end
-		EVC.Print(string.format("demo: would invite %d %s for %s.", n, which == "bench" and "bench players" or "raiders", ev.name))
+		EVC.Print(string.format("demo: would invite %d %s for %s.", n, which == "bench" and "bench players" or "raiders", EVC.EvName(ev)))
 		return
 	end
 	local r = EVC.RosterFor(ev)
@@ -209,7 +209,7 @@ function EVC.CheckMoves()
 				local was = EVC.db.seenRoles[ev.id]
 				if was and was ~= cur and EVC.db.chatNotices ~= false then
 					local where = p.slot == "R" and ("raiding as " .. (EVC.ROLE_NAME[p.role] or p.role)) or "on the bench"
-					EVC.Print(string.format("you're now %s for %s %s (%s).", where, ev.name, EVC.FmtDay(ev.start) .. " " .. EVC.FmtTime(ev.start), EVC.Short(p.ch)))
+					EVC.Print(string.format("you're now %s for %s %s (%s).", where, EVC.EvName(ev), EVC.FmtDay(ev.start) .. " " .. EVC.FmtTime(ev.start), EVC.Short(p.ch)))
 				end
 				EVC.db.seenRoles[ev.id] = cur
 			end

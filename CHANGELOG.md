@@ -1,5 +1,15 @@
 # EverCalendar
 
+## v0.7.0 (beta)
+
+- **Custom names for every event, on the game calendar too.** Raids, dungeons, PvP and social events can all have a custom name (Officer > Event Schedule, or Edit Event for one night), for example "Deadmines Speed Run". It's shown instead of the preset name everywhere in EverCalendar, and it's the title on the game calendar, so guild members without the addon see it there. Leave it empty to keep the preset name.
+- On the game calendar the preset's code stays on the end: "Deadmines Speed Run (DUN)". That's how every version of EverCalendar recognises the event, so players who haven't updated yet still see it as posted. The game allows 31 letters, so the name box allows as many as fit with the code (25 for a 3-letter code).
+- **Renaming an event that's already on the game calendar** changes its title there too when you're the one who posted it: on Save, or with **Update Roster** on the event page. Only whoever posted a game calendar event can rename it there; for everyone else it keeps its old title and stays linked. Rename events in EverCalendar, not in the game calendar.
+- Renaming a preset or changing its code (Officer > Event Presets) no longer unlinks events already on the game calendar: EverCalendar remembers the preset's earlier names and codes and still recognises the old titles. Other players need v0.7.0 for this too.
+- If you type the code into the name yourself ("Speed Run (DUN)"), it's left off so it doesn't show twice.
+- Events without a custom name are posted exactly as before, and titles changed by hand in the game calendar are left alone (keep the code in brackets on the end so EverCalendar can find them).
+- Fixed: the event form's Type button cut off "Dungeon", and the Event Presets "Reset to Default" button was cut off.
+
 ## v0.6.3 (beta)
 
 - **Fixed: an event could show "not on the game calendar" for one player while everyone else saw it there.** EverCalendar reads the game calendar starting from the month the game's calendar is set to, and that setting is shared with the game's own calendar window and other addons. If it had been left on another month, EverCalendar looked in the wrong months. It now sets the game calendar to the current month before each read. While the game's calendar window is open on another month, it waits and keeps what it last read.

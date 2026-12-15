@@ -151,7 +151,7 @@ local function AddSelectedMember()
 	if not (m and P.groles.pick) then return end
 	local r, why = EVC.AddMember(P.ev, m.name, m.class, P.groles.pick)
 	if r then
-		EVC.Print("added " .. EVC.Display(m.name) .. " to " .. P.ev.name .. " (" .. EVC.FmtDay(P.ev.start) .. ").")
+		EVC.Print("added " .. EVC.Display(m.name) .. " to " .. EVC.EvName(P.ev) .. " (" .. EVC.FmtDay(P.ev.start) .. ").")
 		P.gsel = nil
 		P.groles.pick = nil
 	else
@@ -222,7 +222,7 @@ end
 local function AddGuest(name, class, pref, note)
 	local r, why = EVC.AddGuest(P.ev, name, class, pref, note)
 	if r then
-		EVC.Print("added guest " .. EVC.Display(r.ch) .. " to " .. P.ev.name .. " (" .. EVC.FmtDay(P.ev.start) .. ").")
+		EVC.Print("added guest " .. EVC.Display(r.ch) .. " to " .. EVC.EvName(P.ev) .. " (" .. EVC.FmtDay(P.ev.start) .. ").")
 		P.uerr:SetText("")
 		return true
 	end

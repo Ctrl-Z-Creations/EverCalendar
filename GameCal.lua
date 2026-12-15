@@ -34,10 +34,19 @@ local function BlizzardCalendarOpen()
 	return CalendarFrame and CalendarFrame.IsShown and CalendarFrame:IsShown()
 end
 
--- the title an EverCalendar raid gets on the game calendar (calendar titles are short)
+-- the title an EverCalendar event gets on the game calendar (31 letters at most). A custom name keeps the
+-- preset's code on the end ("Deadmines Speed Run (DUN)"): older versions find the event by that code, so
+-- they don't show it as missing or post a second copy (v0.7.0, Seth 2026-12-14). No custom name: as before.
 function EVC.GameTitle(ev)
-	local t = (ev.name or "Raid") .. " (" .. (ev.code or "?") .. ")"
-	if #t > 31 then t = (ev.code or "Raid") .. " raid" end
+	local code = ev.code or "?"
+	local custom = EVC.StripCode(ev.title, ev.code)
+	if type(custom) == "string" and custom ~= "" then
+		local suffix = " (" .. code .. ")"
+		local room = EVC.GAME_TITLE_MAX - #suffix
+		if room >= 4 then return (EVC.CutText(custom, room):gsub("%s+$", "")) .. suffix end
+	end
+	local t = (ev.name or "Raid") .. " (" .. code .. ")"
+	if #t > EVC.GAME_TITLE_MAX then t = (ev.code or "Raid") .. " raid" end
 	return t
 end
 
@@ -119,15 +128,24 @@ function EVC.GameScan()
 	gc.lastScan = GetTime()
 end
 
--- the game calendar event for an EverCalendar raid night (same date + time, title starts with the raid name)
+-- is game title t (lower case) this event's? Its current title, starting with the preset name, or holding
+-- "(CODE)". Since v0.7.0 also the preset's earlier names / codes (an officer renamed the preset or changed
+-- its code after events were posted: those events keep their old titles on the game calendar).
+local function TitleIs(ev, t)
+	if t == EVC.GameTitle(ev):lower() then return true end
+	local function name(n) n = type(n) == "string" and n:lower() or "" return n ~= "" and t:sub(1, #n) == n end
+	local function code(c) return type(c) == "string" and c ~= "" and t:find("(" .. c:lower() .. ")", 1, true) ~= nil end
+	if name(ev.name) or code(ev.code) then return true end
+	for _, n in ipairs(type(ev.wasNames) == "table" and ev.wasNames or {}) do if name(n) then return true end end
+	for _, c in ipairs(type(ev.wasCodes) == "table" and ev.wasCodes or {}) do if code(c) then return true end end
+	return false
+end
+
+-- the game calendar event for an EverCalendar raid night (same date + time, and its title, see TitleIs)
 function EVC.GameFind(ev)
-	local key, name = EvKey(ev), (ev.name or ""):lower()
-	local title = EVC.GameTitle(ev):lower()
+	local key = EvKey(ev)
 	for _, g in ipairs(gc.events) do
-		if g.key == key then
-			local t = g.title:lower()
-			if t == title or t:sub(1, #name) == name or (ev.code and t:find("(" .. ev.code:lower() .. ")", 1, true)) then return g end
-		end
+		if g.key == key and TitleIs(ev, g.title:lower()) then return g end
 	end
 end
 
@@ -157,9 +175,7 @@ local function OpenIs(evId)
 		if Key(t.year, t.month, t.monthDay, t.hour, t.minute) ~= EvKey(ev) then return false end
 	end
 	if type(info.title) == "string" and info.title ~= "" then
-		local title, name = info.title:lower(), (ev.name or ""):lower()
-		if title ~= EVC.GameTitle(ev):lower() and title:sub(1, #name) ~= name
-			and not (ev.code and title:find("(" .. ev.code:lower() .. ")", 1, true)) then return false end
+		if not TitleIs(ev, info.title:lower()) then return false end
 	end
 	return true
 end
@@ -567,7 +583,7 @@ local function PublishOne(ev, fromList)
 				local left = #EVC.GameUnpublished()
 				more = left > 0 and string.format(" %d more to go - click Publish again.", left) or " All raids for the next 2 weeks are on it."
 			end
-			EVC.Print(string.format("published %s %s to the game calendar.%s", ev.name, EVC.FmtDay(ev.start), more))
+			EVC.Print(string.format("published %s %s to the game calendar.%s", EVC.EvName(ev), EVC.FmtDay(ev.start), more))
 		else
 			EVC.Print("|cffff6060it didn't appear on the game calendar.|r Check that your rank may create guild events (guild settings).")
 		end
@@ -627,6 +643,11 @@ function EVC.GameRosterState(ev)
 	if not EVC.GameFind(ev) then return "unposted", info end
 	local inv = gc.invites[ev.id]
 	if not inv then return "loading", info end
+	-- custom name not on the game event yet (v0.7.0): Update Roster renames it, if this client can edit it
+	local ren = EVC.GameRenameInfo(ev)
+	if ren then
+		if inv.canEdit then info.rename = ren else info.renameStuck = ren end
+	end
 	local byName = {}
 	for _, x in ipairs(inv.list) do byName[EVC.Key(x.name)] = x end
 	local r = EVC.RosterFor(ev)
@@ -643,7 +664,7 @@ function EVC.GameRosterState(ev)
 	end
 	for _, R in ipairs(EVC.ROLES) do for _, p in ipairs(r.raid[R] or {}) do check(p, S.CONFIRMED) end end
 	for _, p in ipairs(r.bench or {}) do check(p, S.STANDBY) end
-	return info.pending > 0 and "update" or "posted", info
+	return (info.pending > 0 or info.rename) and "update" or "posted", info
 end
 
 -- your own EverCalendar answer vs the game event, for the character you're logged in on (only that
@@ -684,6 +705,16 @@ function EVC.GamePostRoster(ev)
 	local okE, canEdit = pcall(C_Calendar.EventCanEdit)
 	if okE and not Secret(canEdit) then inv.canEdit = canEdit and true or false end
 	if not inv.canEdit then EVC.Print("the game says you can't edit this calendar event (needs guild calendar permission, or being its creator or a moderator).") return end
+	-- the custom name first, on its own click (one change per click is the safe pattern with the game calendar)
+	local ren = EVC.GameRenameInfo(ev)
+	if ren then
+		if EVC.GameRename(ev, ren.to) then
+			EVC.Print("renaming \"" .. ren.from .. "\" to \"" .. ren.to .. "\" on the game calendar... click Update Roster again afterwards if the roster still needs updating.")
+		else
+			EVC.Print("couldn't rename it on the game calendar. " .. EVC.GameRenameWhy(ev) .. " It stays linked under \"" .. ren.from .. "\".")
+		end
+		return
+	end
 	local r = EVC.RosterFor(ev)
 	local byName = {}
 	for _, x in ipairs(inv.list) do byName[EVC.Key(x.name)] = x end
@@ -769,11 +800,14 @@ end
 
 -- officer click: move this night's game event to newStart. Returns true if the change was sent (the
 -- caller then skips removing it), false if this client can't move it (the caller falls back).
-function EVC.GameMove(ev, newStart)
+-- newTitle (v0.7.0, optional): rename it in the same change (the name was edited on the same Save).
+function EVC.GameMove(ev, newStart, newTitle)
 	if not EVC.GameCanMove(ev) then return false end
+	if newTitle and not C_Calendar.EventSetTitle then newTitle = nil end
 	local r = EVC.RealmDate(newStart)
 	local okD = pcall(C_Calendar.EventSetDate, r.month, r.day, r.year)
 	local okT = okD and pcall(C_Calendar.EventSetTime, r.hour, r.min)
+	if okT and newTitle then okT = pcall(C_Calendar.EventSetTitle, newTitle) end
 	local okU = okT and pcall(C_Calendar.UpdateEvent)
 	if not okU then
 		-- drop the half-made change so it can't be saved by something else later
@@ -781,14 +815,18 @@ function EVC.GameMove(ev, newStart)
 		gc.openId = nil
 		return false
 	end
-	local want = { name = ev.name, code = ev.code, start = newStart }
+	local want = { name = ev.name, code = ev.code, start = newStart, title = ev.title, wasNames = ev.wasNames, wasCodes = ev.wasCodes }
 	local oldTitle = (EVC.GameFind(ev) or {}).title or EVC.GameTitle(ev)
 	gc.moving = ev.id
 	C_Timer.After(3, function()
 		gc.moving = nil
 		EVC.GameScan()
-		if EVC.GameFind(want) then
+		local found = EVC.GameFind(want)
+		if found then
 			EVC.Print("moved it on the game calendar too. Everyone signed up there stays signed up.")
+			if newTitle and found.title ~= newTitle then
+				EVC.Print("|cffff9933the game calendar kept the old name|r \"" .. found.title .. "\". It stays linked; click Update Roster on the event page to try the new name again.")
+			end
 		else
 			EVC.Print("|cffff6060the game calendar didn't take the new time.|r \"" .. oldTitle .. "\" may still be at the old time: delete it in the game calendar, then click Post to Calendar.")
 		end
@@ -802,8 +840,8 @@ end
 -- officer click (Edit Event Save / Use Weekly Time and Place): the night moved, so make its game event
 -- follow. In place if this client can edit it; else remove it (Guild Master / creator) so it can be
 -- posted again; else keep its signups and say who can fix it.
-function EVC.GameFollowMove(ev, newStart)
-	if EVC.GameMove(ev, newStart) then return "moved" end
+function EVC.GameFollowMove(ev, newStart, newTitle)
+	if EVC.GameMove(ev, newStart, newTitle) then return "moved" end
 	local canRemove, creator = EVC.GameEditInfo(ev)
 	if canRemove == false then
 		local kept = KeepGameSignups(ev)
@@ -818,6 +856,74 @@ end
 -- copy game-only signups into EverCalendar without touching the game event (for officers who can't
 -- remove it themselves)
 function EVC.GameKeepSignups(ev) return KeepGameSignups(ev) end
+
+-- ---------- renaming a game event (v0.7.0) ----------
+-- Custom names go on the game calendar as "<name> (<CODE>)". A posted event keeps its old title until
+-- someone who can edit it there (its creator) saves the new one: from Edit Event's Save, the event form's
+-- Save, or Update Roster on the event page. The code stays on both titles, so the two stay linked.
+
+-- the posted game event's title, and the one EverCalendar would post now, when they differ and the night
+-- has a custom name. Nights with only the preset name are left alone, so titles changed by hand in the
+-- game calendar aren't turned back. Returns nil when there's nothing to rename.
+function EVC.GameRenameInfo(ev)
+	if not ev.title or ev.cancelled then return nil end
+	local g = EVC.GameFind(ev)
+	if not g or AnySecret(g.title) then return nil end
+	local want = EVC.GameTitle(ev)
+	if g.title == want then return nil end
+	return { from = g.title, to = want }
+end
+
+-- officer click: give the open game event a new title. Returns true if the change was sent, false if
+-- this client can't edit it (only the creator can; the caller says who to ask).
+function EVC.GameRename(ev, newTitle)
+	if not C_Calendar.EventSetTitle or not EVC.GameCanMove(ev) then return false end
+	local okT = pcall(C_Calendar.EventSetTitle, newTitle)
+	local okU = okT and pcall(C_Calendar.UpdateEvent)
+	if not okU then
+		pcall(C_Calendar.CloseEvent)
+		gc.openId = nil
+		return false
+	end
+	gc.moving = ev.id
+	C_Timer.After(3, function()
+		gc.moving = nil
+		EVC.GameScan()
+		local g = EVC.GameFind(ev)
+		if g and g.title == newTitle then
+			EVC.Print("renamed it on the game calendar too: \"" .. newTitle .. "\".")
+		else
+			EVC.Print("|cffff6060the game calendar didn't take the new name.|r It stays linked under its old name" .. (g and (" \"" .. g.title .. "\"") or "") .. "; click Update Roster on the event page to try again.")
+		end
+		if gc.openId == ev.id then pcall(C_Calendar.CloseEvent); gc.openId = nil end
+		EVC.GameRefresh()
+		EVC.Changed()
+	end)
+	return true
+end
+
+-- why this client can't rename the game event right now, as a chat sentence: the game's calendar window
+-- is open, the event is still loading, or someone else posted it (only they can). Seth's test 2026-12-14:
+-- the window was open and the message blamed "Indobarb" (his own character).
+function EVC.GameRenameWhy(ev)
+	if BlizzardCalendarOpen() then return "Close the game's calendar window, then click Update Roster on the event page to rename it." end
+	local _, creator = EVC.GameEditInfo(ev)
+	if creator and EVC.Key(creator) ~= EVC.Key(EVC.Me()) then
+		return EVC.Short(creator) .. " put it there, so only they can rename it (Update Roster on the event page)."
+	end
+	if creator then return "Couldn't rename it right now: open the event page and click Update Roster." end
+	return "Whoever posted it can rename it with Update Roster on the event page."
+end
+
+-- officer click after the name changed (Edit Event / event form Save): rename the game event if this
+-- client can, else say why. Nothing to do when it isn't posted or already has that title.
+function EVC.GameFollowRename(ev, newTitle)
+	local g = EVC.GameFind(ev)
+	if not g or g.title == newTitle then return nil end
+	if EVC.GameRename(ev, newTitle) then return "renamed" end
+	EVC.Print(EVC.FmtDay(ev.start) .. ": the game calendar still shows \"" .. g.title .. "\". " .. EVC.GameRenameWhy(ev) .. " It stays linked either way.")
+	return "stuck"
+end
 
 -- officer click when cancelling a raid (or moving / deleting it): try to delete its game calendar event.
 -- drop = true for Delete Event (the night is going away, nothing to keep)
@@ -908,7 +1014,7 @@ function EVC.GameStatusReport()
 	if not ev then EVC.Print("open a raid in EverCalendar first.") return end
 	EVC.GameScan()
 	local g = EVC.GameFind(ev)
-	EVC.Print(string.format("%s %s: on game calendar: %s, open now: %s, opening: %s", ev.name, EVC.FmtDay(ev.start),
+	EVC.Print(string.format("%s %s: on game calendar: %s, open now: %s, opening: %s", EVC.EvName(ev), EVC.FmtDay(ev.start),
 		g and ("yes (\"" .. g.title .. "\" " .. g.key .. ")") or ("no, looking for " .. EvKey(ev)), tostring(gc.openId == ev.id), tostring(gc.opening)))
 	-- what the scan itself read (v0.6.3)
 	local titles = {}

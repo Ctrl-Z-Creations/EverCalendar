@@ -712,6 +712,13 @@ local function HintBox(parent, w, maxLetters, hint)
 	e:HookScript("OnEditFocusGained", upd)
 	e:HookScript("OnEditFocusLost", upd)
 	e.Hint = upd
+	-- new letter limit (text already longer stays until it's saved, then it's cut)
+	function e.SetLimit(n)
+		if not maxLetters or n == maxLetters then return end
+		maxLetters = n
+		e:SetMaxLetters(n)
+		upd()
+	end
 	upd()
 	return e
 end
@@ -1039,6 +1046,7 @@ local function BuildUpcoming(p)
 		row.typeIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 		row.name = Text(row, "GameFontNormalLarge", 1, 0.85, 0.5)
 		row.name:SetPoint("TOPLEFT", 126, -8)
+		row.name:SetWordWrap(false); row.name:SetJustifyH("LEFT")
 		row.diamond = Diamond(row, 20)
 		row.diamond:SetPoint("CENTER", row, "LEFT", 3, 0)
 		row.code = Text(row, "GameFontHighlightSmall", DIM[1], DIM[2], DIM[3])
@@ -1122,7 +1130,7 @@ local function BuildUpcoming(p)
 			if self.ev and EVC.GameOpen then EVC.GameOpen(self.ev) end
 			if self.groups then
 				GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
-				GameTooltip:AddLine(self.ev.name, GOLD[1], GOLD[2], GOLD[3])
+				GameTooltip:AddLine(EVC.EvName(self.ev), GOLD[1], GOLD[2], GOLD[3])
 				GameTooltip:AddLine(self.groups .. (self.groups == 1 and " group" or " groups") .. " of 5 so far", 1, 1, 1)
 				if (self.maxGroups or 1) > self.groups then
 					GameTooltip:AddLine("Room for up to " .. self.maxGroups .. " groups - more signups start another group.", 1, 0.86, 0.35, true)
@@ -1172,7 +1180,9 @@ local function RefreshUpcoming(p)
 			local t = EVC.T(ev.start)
 			row.day:SetText(t.days == today and "TODAY" or t.days == today + 1 and "TMRW" or EVC.WDAY[t.wday]:upper())
 			row.date:SetText(EVC.MONTH[t.month] .. " " .. t.day)
-			row.name:SetText(ev.name)
+			row.name:SetText(EVC.EvName(ev))
+			-- custom names can be long (v0.7.0): cap the width so the code and badges stay on the row
+			row.name:SetWidth(0); row.name:SetWidth(math.min((row.name:GetStringWidth() or 100) + 2, 300))
 			row.code:SetText(ev.code)
 			row.diamond:Set(ev)
 			row.typeIcon:SetTexture(EVC.EventIcon(ev))
@@ -1578,7 +1588,7 @@ local function FillFeature(c, ev, first, today, fw)
 	local dpad = c.diamond:IsShown() and 17 or 0
 	c.title:ClearAllPoints(); c.title:SetPoint("LEFT", c.ribbon, "LEFT", 13 + dpad, 0)
 	c.ribbon:SetWidth(math.min(fw - 60, (c.title:GetStringWidth() or 100) + 22 + dpad))
-	c.name:SetText(ev.name)
+	c.name:SetText(EVC.EvName(ev))
 	c.code:SetText(ev.code or "")
 	c.name:SetWidth(math.min((c.name:GetStringWidth() or 100) + 2, fw - 120))
 	local onCal = OnGameCal(ev)
@@ -1621,6 +1631,7 @@ local function ListRow(parent, rw)
 	row.icon:SetPoint("LEFT", 72, 0)
 	row.name = Text(row, "GameFontNormal", 1, 1, 1)
 	row.name:SetPoint("TOPLEFT", 110, -6)
+	row.name:SetWordWrap(false); row.name:SetJustifyH("LEFT")
 	row.code = Text(row, "GameFontHighlightSmall", DIM[1], DIM[2], DIM[3])
 	row.code:SetPoint("LEFT", row.name, "RIGHT", 6, 0)
 	row.noteIcon = Badge(row, ev, "Interface\\Icons\\INV_Scroll_03", NoteTip)
@@ -1672,7 +1683,8 @@ local function FillRow(row, ev, today)
 		local rc = not ev.cancelled and RING_FOR[st]
 		if rc then row.icon.ring:Tint(rc) else row.icon.ring:Tint({ 0.55, 0.50, 0.42 }, true) end
 	end
-	row.name:SetText(ev.name)
+	row.name:SetText(EVC.EvName(ev))
+	row.name:SetWidth(0); row.name:SetWidth(math.min((row.name:GetStringWidth() or 100) + 2, 190))
 	row.code:SetText(ev.code or "")
 	row.diamond:Set(ev)
 	local onCal = OnGameCal(ev)
@@ -2026,7 +2038,7 @@ local function BuildCalendar(p)
 				elseif self.more then
 					local entries = {}
 					for _, ev in ipairs(self.more) do
-						entries[#entries + 1] = { text = EVC.FmtTime(ev.start) .. "  " .. ev.name, value = ev }
+						entries[#entries + 1] = { text = EVC.FmtTime(ev.start) .. "  " .. EVC.EvName(ev), value = ev }
 					end
 					ShowPick(self, entries, function(ev) EVC.ShowEvent(ev) end, 220)
 				end
@@ -2034,7 +2046,7 @@ local function BuildCalendar(p)
 			Tip(b, function(tt, self)
 				local ev = self.ev
 				if not ev then tt:AddLine("More events this day") return end
-				tt:AddLine(ev.name .. " (" .. ev.code .. ")", GOLD[1], GOLD[2], GOLD[3])
+				tt:AddLine(EVC.EvName(ev) .. " (" .. ev.code .. ")", GOLD[1], GOLD[2], GOLD[3])
 				tt:AddLine(EVC.TYPE_NAME[ev.type or "raid"], DIM[1], DIM[2], DIM[3])
 				if EVC.SeenChanges(ev) then tt:AddLine(" "); EVC.SeenTooltip(tt, ev); tt:AddLine(" ") end
 				tt:AddLine(EVC.FmtDayLong(ev.start), 1, 1, 1)
@@ -2485,7 +2497,7 @@ local function BuildDetail(p)
 				local roles = ev.roles and RolesFor(ev, char) or {}
 				if mine.st == "D" or not ev.roles or #roles > 0 then
 					EVC.SignUp(ev, mine.st, char.name, char.class, roles)
-					EVC.Print(string.format("you're now bringing %s to %s %s.", EVC.Short(char.name), ev.name, EVC.FmtDay(ev.start)))
+					EVC.Print(string.format("you're now bringing %s to %s %s.", EVC.Short(char.name), EVC.EvName(ev), EVC.FmtDay(ev.start)))
 				else
 					EVC.Print("pick " .. EVC.Short(char.name) .. "'s roles, then click Accept to switch to that character.")
 				end
@@ -2736,7 +2748,12 @@ local function BuildDetail(p)
 		else
 			tt:AddLine(state == "posted" and "Roster Posted" or state == "loading" and "Reading the game calendar..." or "Update Roster")
 			tt:AddLine("Marks the roster as Confirmed and the bench as Standby on the game calendar, so members without the addon can see if they're in.", 1, 1, 1, true)
-			if state == "update" then tt:AddLine(info.pending .. " to update.", 1, 0.82, 0) end
+			if info and info.rename then
+				tt:AddLine("The game calendar still shows \"" .. info.rename.from .. "\". Click to rename it \"" .. info.rename.to .. "\" (then click again for the roster).", 1, 0.82, 0, true)
+			elseif info and info.renameStuck then
+				tt:AddLine("The game calendar shows it as \"" .. info.renameStuck.from .. "\". Only whoever posted it can rename it there; it stays linked either way.", 0.75, 0.75, 0.75, true)
+			end
+			if state == "update" and info.pending > 0 then tt:AddLine(info.pending .. " to update.", 1, 0.82, 0) end
 			if state == "posted" then tt:AddLine("The game calendar matches the roster. Click to push it again.", 0.6, 1, 0.6, true) end
 			-- who's in the roster but not on the game event, in two groups (they don't hold up Roster Posted)
 			local function Names(list)
@@ -2777,7 +2794,7 @@ local function RefreshDetail(p)
 	if not old then return end
 	local ev = EVC.EventById(old.id) or old -- pick up edits
 	EVC.viewEvent = ev
-	-- social events can have a custom name: it's the title here, with the preset name next to it
+	-- custom name (any type since v0.7.0): it's the title here, with the preset name next to it
 	p.title:SetText(ev.title or ev.name)
 	local slots = ""
 	if ev.tLevel == "event" then slots = "   |cffff9933custom role slots tonight|r"
@@ -3343,12 +3360,15 @@ local function BuildPresets(f)
 		local name = EVC.Clean(f.name:GetText(), 40)
 		local code = EVC.Clean(f.code:GetText(), 6):upper():gsub("[^%w]", "")
 		if name == "" or code == "" then EVC.Print("a preset needs a name and a code.") return end
+		-- renamed / new code: events already on the game calendar keep the old title there, so the old
+		-- name and code are remembered and still match (v0.7.0)
+		local wasN, wasC = EVC.PresetHistory(EVC.Template(d.id), name, code)
 		EVC.Write("tpl", d.id, { name = name, code = code, type = EVC.TypeOf(d), size = d.size or 0, groups = d.groups or false,
-			roles = d.roles and true or false, t = d.t and EVC.Copy(d.t) or false, len = d.len, del = false })
+			roles = d.roles and true or false, t = d.t and EVC.Copy(d.t) or false, len = d.len, del = false, wasNames = wasN, wasCodes = wasC })
 		f.sel = EVC.Template(d.id)
 		f.draft = nil
 	end)
-	f.del = ActionButton(form, "Delete", 140, 24)
+	f.del = ActionButton(form, "Delete", 170, 24) -- wide enough for "Reset to Default"
 	f.del:SetPoint("LEFT", f.save, "RIGHT", 8, 0)
 	f.del:SetScript("OnClick", function(self)
 		local d = f.draft
@@ -3356,8 +3376,9 @@ local function BuildPresets(f)
 			-- built-in presets can't be deleted, only reset
 			local base
 			for _, t in ipairs(EVC.DEFAULT_TEMPLATES) do if t.id == d.id then base = t end end
+			local wasN, wasC = EVC.PresetHistory(EVC.Template(d.id), base.name, base.code)
 			EVC.Write("tpl", d.id, { name = base.name, code = base.code, type = base.type, size = base.size, groups = base.groups or false,
-				roles = base.roles and true or false, t = base.t and EVC.Copy(base.t) or false, len = base.len, del = false })
+				roles = base.roles and true or false, t = base.t and EVC.Copy(base.t) or false, len = base.len, del = false, wasNames = wasN, wasCodes = wasC })
 			f.draft = nil
 			return
 		end
@@ -3466,7 +3487,7 @@ local function RefreshPresets(f)
 	f.save:SetShown(officer)
 	f.del:SetShown(officer and not d.isNew)
 	if not f.del.armed then f.del:SetText(d.default and "Reset to Default" or "Delete") end
-	f.del:SetWidth(d.default and 130 or 100)
+	f.del:SetWidth(d.default and 170 or 140) -- "Reset to Default" / "Click to Confirm" fit
 end
 
 -- ----- weekly raids form -----
@@ -3482,7 +3503,11 @@ local function RuleText(rule)
 	local h12 = EVC.Clock(rule.hr or 20, rule.mi or 0)
 	local t = rule.t or (tpl and tpl.t) or { T = 0, H = 0, D = 0 }
 	local when = rule.date and ("One time: " .. DateText(rule.date)) or (EVC.WDAY_LONG[rule.wd or 1] .. "s")
-	return (tpl and tpl.name or "?") .. "  |cff999999" .. (tpl and tpl.code or "") .. "|r",
+	-- custom name first, with the preset next to it (v0.7.0)
+	local title = EVC.CleanTitle(rule.title)
+	local head = title and (title .. "  |cff999999" .. (tpl and (tpl.name .. " (" .. tpl.code .. ")") or "") .. "|r")
+		or ((tpl and tpl.name or "?") .. "  |cff999999" .. (tpl and tpl.code or "") .. "|r")
+	return head,
 		string.format("%s %s server - %s - slots %d/%d/%d%s", when, h12,
 			EVC.Dur(rule.len or (tpl and tpl.len) or 180), t.T, t.H, t.D, rule.t and " (custom)" or "")
 end
@@ -3566,7 +3591,7 @@ local function BuildRules(f)
 		return t and EVC.TypeOf(t) or "raid"
 	end
 	f.KindOf = KindOf
-	pick("kindBtn", 16, -46, 110, "Type", function()
+	pick("kindBtn", 16, -46, 132, "Type", function()
 		local e = {}
 		for _, k in ipairs(EVC.TYPES) do
 			local any = false
@@ -3582,7 +3607,7 @@ local function BuildRules(f)
 		for _, t in ipairs(EVC.Templates()) do if EVC.TypeOf(t) == v then d.tpl = t.id break end end
 		d.zone = nil -- zones and dungeon names don't carry over between types
 	end)
-	pick("tplBtn", 134, -46, 170, "Event", function()
+	pick("tplBtn", 156, -46, 170, "Event", function()
 		local e = {}
 		local kind = KindOf(f.draft)
 		for _, t in ipairs(EVC.Templates()) do
@@ -3593,7 +3618,7 @@ local function BuildRules(f)
 		end
 		return e
 	end, function(v) f.draft.tpl = v; f.draft.t = nil end)
-	pick("dayBtn", 312, -46, 130, "Day", function()
+	pick("dayBtn", 334, -46, 130, "Day", function()
 		local e = {}
 		if f.draft.date then
 			-- one time: the next 90 days (server dates)
@@ -3708,13 +3733,14 @@ local function BuildRules(f)
 	f.active = FilterButton(form, "", 300, 24)
 	f.active:SetPoint("TOPLEFT", 16, -310)
 	f.active:SetScript("OnClick", function() f.draft.on = not (f.draft.on ~= false); EVC.Refresh() end)
-	-- social only: a custom name, shown as the title of the event's own page
+	-- a custom name (any type since v0.7.0): shown instead of the preset name everywhere, the game calendar too
 	f.titleBox = HintBox(form, 320, EVC.TITLE_MAX, "Custom name (optional)")
 	f.titleBox:SetPoint("TOPLEFT", 22, -94)
 	f.titleBox:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:AddLine("Custom name", GOLD[1], GOLD[2], GOLD[3])
-		GameTooltip:AddLine("Shown as the title on this event's own page, e.g. \"Darkshore Fishing Derby\". Lists, the calendar and the game calendar keep the preset name.", 1, 1, 1, true)
+		GameTooltip:AddLine("Shown instead of the preset name everywhere, e.g. \"Deadmines Speed Run\". On the game calendar it gets the preset's code on the end (\"Deadmines Speed Run (DUN)\") so every version of EverCalendar keeps finding it.", 1, 1, 1, true)
+		GameTooltip:AddLine("Rename events here or in Edit Event, not in the game calendar. Only whoever posted an event can rename it there.", 1, 0.82, 0, true)
 		GameTooltip:Show()
 	end)
 	f.titleBox:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -3725,9 +3751,9 @@ local function BuildRules(f)
 	f.preview:SetPoint("TOPLEFT", 16, -432)
 	f.preview:SetWidth(W - 40 - 424 - 32)
 	f.preview:SetJustifyH("LEFT")
-	-- Social events get the custom name box under the first row, so the rows under it move down
-	-- (up = start + length rows, low = everything from role slots down). Social without role slots
-	-- has an empty slot area, so only the upper rows need to move.
+	-- The custom name box sits under the first row, so the rows under it move down (up = start + length
+	-- rows, low = everything from role slots down). Social without role slots has an empty slot area, so
+	-- only the upper rows need to move there.
 	local UPPER = { { "hourBtnLabel", 16, -96 }, { "hourBtn", 16, -112 }, { "minBtnLabel", 102, -96 }, { "minBtn", 102, -112 },
 		{ "ampm", 178, -112 }, { "serverNow", 238, -118 }, { "lenBtnLabel", 16, -146 }, { "lenBtn", 16, -162 },
 		{ "weeksBtnLabel", 230, -146 }, { "weeksBtn", 230, -162 }, { "startBtnLabel", 390, -146 }, { "startBtn", 390, -162 } }
@@ -3752,12 +3778,21 @@ local function BuildRules(f)
 		local fields = { tpl = d.tpl, wd = d.wd, hr = d.hr, mi = d.mi, len = d.len or false, weeks = d.weeks or 4, date = d.date or false,
 			t = d.t and EVC.Copy(d.t) or false, on = d.on ~= false, leader = lead, del = false, zone = d.zone or false,
 			note = EVC.CleanNote(f.notes:GetValue()), first = (not d.date and d.first) or false }
-		fields.title = (EVC.TypeOf(EVC.Template(d.tpl)) == "social" and EVC.CleanTitle(f.titleBox:GetText())) or false
+		fields.title = EVC.StripCode(EVC.CleanTitle(f.titleBox:GetText(), EVC.TitleMax(EVC.Template(d.tpl))), EVC.Template(d.tpl).code) or false
 		-- date / time / weekday changed on an event that's on the game calendar: those game events no longer
 		-- match (Thilyl's Dec 9 edit, 2026-12-06). After a second click, take them off the game calendar on
 		-- this click (signups made there stay in EverCalendar) so they can be posted again. Nights moved
 		-- with Edit Event keep their own time and aren't affected.
 		local old = d.id and EVC.Get(d.id)
+		-- the name changed (v0.7.0): posted nights get the new title on the game calendar where this
+		-- client can edit them (in the same change as a move, or a rename below)
+		local saveTpl = EVC.Template(d.tpl)
+		local titleChanged = old and (EVC.CleanTitle(old.title) or nil) ~= (fields.title or nil)
+		local function NewGameTitle(ev)
+			if not titleChanged or ev.titleCustom then return nil end
+			return EVC.GameTitle({ name = saveTpl.name, code = saveTpl.code, title = fields.title or nil })
+		end
+		local renamed = {}
 		if old and EVC.GameInfo and EVC.GameDelete and (old.hr ~= d.hr or (old.mi or 0) ~= (d.mi or 0) or old.wd ~= d.wd or (old.date or false) ~= (d.date or false)) then
 			local posted = {}
 			for _, ev in ipairs(EVC.Events(EVC.Now(), EVC.Now() + 62 * 86400)) do
@@ -3789,16 +3824,20 @@ local function BuildRules(f)
 						n == 1 and "This event is" or (n .. " nights of this event are")))
 					if #mine > 0 then EVC.Print("  Saving takes " .. (#mine == 1 and "it" or #mine .. " of them") .. " off the game calendar (anyone who signed up there stays in EverCalendar); post again with Post to Calendar.") end
 					for _, x in ipairs(theirs) do
-						EVC.Print("  " .. x.ev.name .. " " .. EVC.FmtDay(x.ev.start) .. " was put on the game calendar by " .. (x.by and EVC.Short(x.by) or "someone else") .. ", and your rank can't remove it there. Ask them (or the Guild Master), then post it again.")
+						EVC.Print("  " .. EVC.EvName(x.ev) .. " " .. EVC.FmtDay(x.ev.start) .. " was put on the game calendar by " .. (x.by and EVC.Short(x.by) or "someone else") .. ", and your rank can't remove it there. Ask them (or the Guild Master), then post it again.")
 					end
 					return
 				end
 				f.moveArmed = nil
-				for _, x in ipairs(moves) do if not EVC.GameMove(x.ev, x.start) then EVC.GameFollowMove(x.ev, x.start) end end
+				for _, x in ipairs(moves) do
+					local nt = NewGameTitle(x.ev)
+					if nt then renamed[x.ev.id] = true end
+					if not EVC.GameMove(x.ev, x.start, nt) then EVC.GameFollowMove(x.ev, x.start, nt) end
+				end
 				for _, ev in ipairs(mine) do EVC.GameDelete(ev) end
 				for _, x in ipairs(theirs) do
 					local kept = EVC.GameKeepSignups(x.ev)
-					EVC.Print(x.ev.name .. " " .. EVC.FmtDay(x.ev.start) .. ": ask " .. (x.by and EVC.Short(x.by) or "whoever posted it") .. " (or the Guild Master) to remove the old game calendar event, then post it again." .. (kept > 0 and string.format(" %d game calendar signup%s kept in EverCalendar.", kept, kept == 1 and "" or "s") or ""))
+					EVC.Print(EVC.EvName(x.ev) .. " " .. EVC.FmtDay(x.ev.start) .. ": ask " .. (x.by and EVC.Short(x.by) or "whoever posted it") .. " (or the Guild Master) to remove the old game calendar event, then post it again." .. (kept > 0 and string.format(" %d game calendar signup%s kept in EverCalendar.", kept, kept == 1 and "" or "s") or ""))
 				end
 			end
 		end
@@ -3808,6 +3847,27 @@ local function BuildRules(f)
 			local oid = "ev:" .. r.id .. ":" .. r.date
 			local ov = EVC.Get(oid)
 			if ov and type(ov.title) == "string" and (EVC.CleanTitle(ov.title) or nil) ~= (EVC.CleanTitle(r.title) or nil) then EVC.Write("ev", oid, { title = false }) end
+		end
+		-- renamed: give posted nights the new title on the game calendar. Only the night the game has open
+		-- can be changed on this click (and only by whoever posted it); the rest keep their old title there
+		-- (still linked by the code) until Update Roster on their own page renames them.
+		if r and titleChanged and EVC.GameRename and EVC.GameAvailable() then
+			local later = 0
+			for _, ev in ipairs(EVC.Events(EVC.Now(), EVC.Now() + 62 * 86400)) do
+				if ev.ruleId == r.id and not ev.cancelled and not ev.titleCustom and not renamed[ev.id] then
+					local g = EVC.GameFind(ev)
+					local want = EVC.GameTitle(ev)
+					if g and g.title ~= want then
+						if not (EVC.GameCanMove(ev) and EVC.GameRename(ev, want)) then later = later + 1 end
+					end
+				end
+			end
+			if later > 0 then
+				EVC.Print(string.format("%s on the game calendar keep%s the old name there for now (still linked). %s",
+					later == 1 and "1 night" or (later .. " nights"), later == 1 and "s" or "",
+					fields.title and ("Whoever posted " .. (later == 1 and "it" or "them") .. " can rename " .. (later == 1 and "it" or "each") .. " with Update Roster on the event page.")
+						or "Whoever posted them can rename them in the game calendar (keep the code in brackets on the end)."))
+			end
 		end
 		if r then f.sel = r; f.draft = nil end
 	end)
@@ -3959,9 +4019,12 @@ local function RefreshRules(f)
 	f.leaderNote:SetText("can run these nights")
 	f.leaderNote:SetShown(not zoned)
 	f.zoneBtn:SetShown(zoned); f.zoneBtnLabel:SetShown(zoned)
-	f.titleBox:SetShown(kind == "social")
-	local low = (kind == "social" and roles) and 32 or 0
-	f.PlaceRows(kind == "social" and 32 or 0, low, once and low or low - 34)
+	-- every type has the custom name row (v0.7.0); social without roles has an empty slot area,
+	-- so only the upper rows move down there
+	f.titleBox:SetShown(true)
+	f.titleBox.SetLimit(EVC.TitleMax(tpl))
+	local low = roles and 32 or 0
+	f.PlaceRows(32, low, once and low or low - 34)
 	f.titleBox:SetEnabled(officer)
 	f.zoneBtn.text:SetText(d.zone or (kind == "dungeon" and "Any / decide later" or "None"))
 	-- one-time events only: draft (hidden) or visible. Weekly events use Cancel (one night) or End Event.
@@ -5034,7 +5097,7 @@ function EVC.EditNotes(ev)
 		main:HookScript("OnHide", function() notesPop:Hide() end)
 	end
 	notesPop.ev = ev
-	notesPop.title:SetText("Notes - " .. ev.name .. ", " .. EVC.FmtDay(ev.start))
+	notesPop.title:SetText("Notes - " .. EVC.EvName(ev) .. ", " .. EVC.FmtDay(ev.start))
 	local weekly = ev.rule and not ev.rule.date
 	notesPop.sub:SetText(weekly and "Changes the notes for this night only. To change them for every week, edit the weekly event in Officer > Event Schedule."
 		or "Everyone can read these in the raid view.")
@@ -5121,9 +5184,10 @@ function EVC.EditEventPop(ev)
 			for _, z in ipairs(dungeon and EVC.DUNGEONS or EVC.ZoneList()) do e[#e + 1] = { text = z, value = z, checked = P.d.zone == z } end
 			return e
 		end, function(v) P.d.zone = v or nil end)
-		P.nameLbl = lbl("Custom name (shown on this event's page)", 18, -186)
+		P.nameLbl = lbl("Custom name", 18, -186)
 		P.name = HintBox(P, 300, EVC.TITLE_MAX, "None - uses the preset name")
 		P.name:SetPoint("TOPLEFT", 24, -202)
+		P.name:HookScript("OnTextChanged", function(_, user) if user then EVC.EditEventPopRefresh() end end)
 		P.preview = Text(P, "GameFontHighlightSmall", 0.85, 0.85, 0.85)
 		P.preview:SetPoint("TOPLEFT", 18, -190)
 		P.preview:SetWidth(484); P.preview:SetJustifyH("LEFT")
@@ -5137,12 +5201,15 @@ function EVC.EditEventPop(ev)
 			if EVC.UsesZone(e) then
 				if (d.zone or nil) == (e.baseZone or nil) then fields.zone = false else fields.zone = d.zone or "" end
 			end
-			if e.type == "social" then
-				local nt = EVC.CleanTitle(P.name:GetText())
-				if (nt or nil) == (e.baseTitle or nil) then fields.title = false else fields.title = nt or "" end
-			end
-			-- moved? move the game calendar copy too (in place if you can edit it, else remove it so it can be reposted)
-			if start ~= e.start and EVC.GameInfo and EVC.GameInfo(e) then EVC.GameFollowMove(e, start) end
+			-- custom name (any type since v0.7.0)
+			local nt = EVC.StripCode(EVC.CleanTitle(P.name:GetText(), EVC.TitleMax(e)), e.code)
+			if (nt or nil) == (e.baseTitle or nil) then fields.title = false else fields.title = nt or "" end
+			local newGame = (nt or nil) ~= (e.title or nil) and EVC.GameTitle({ name = e.name, code = e.code, title = nt }) or nil
+			-- moved? move the game calendar copy too (in place if you can edit it, else remove it so it can be
+			-- reposted); a new name goes along in the same change. Only renamed: rename it there if you can.
+			local onGame = EVC.GameInfo and EVC.GameInfo(e)
+			if start ~= e.start and onGame then EVC.GameFollowMove(e, start, newGame)
+			elseif newGame and onGame and EVC.GameFollowRename then EVC.GameFollowRename(e, newGame) end
 			EVC.EditEvent(e, fields)
 			P:Hide()
 		end)
@@ -5163,16 +5230,17 @@ function EVC.EditEventPop(ev)
 	local r = EVC.RealmDate(ev.start)
 	P.d = { dk = EVC.DateKey(r.year, r.month, r.day), hr = r.hour, mi = r.min, len = ev.len, zone = ev.zone }
 	local weekly = ev.rule and not ev.rule.date
-	P.title:SetText("Edit Event - " .. ev.name)
+	P.title:SetText("Edit Event - " .. EVC.EvName(ev))
 	P.sub:SetText(weekly and "Changes this night only. Signups stay with it. To change every week, edit it in Officer > Event Schedule."
 		or "Signups stay with the event.")
 	P.reset:SetShown(weekly and (ev.moved or ev.zoneCustom) and true or false)
-	local social = ev.type == "social"
-	P.nameLbl:SetText(weekly and "Custom name for this night (shown on the event's page)" or "Custom name (shown on the event's page)")
-	P.nameLbl:SetShown(social); P.name:SetShown(social)
+	-- every type can have a custom name (v0.7.0)
+	P.nameLbl:SetText(weekly and "Custom name for this night (shown everywhere, the game calendar too)" or "Custom name (shown everywhere, the game calendar too)")
+	P.nameLbl:SetShown(true); P.name:SetShown(true)
+	P.name.SetLimit(EVC.TitleMax(ev))
 	P.name:SetText(ev.title or ""); P.name:ClearFocus(); P.name.Hint()
-	P.preview:ClearAllPoints(); P.preview:SetPoint("TOPLEFT", 18, social and -236 or -190)
-	P:SetHeight(social and 340 or 300)
+	P.preview:ClearAllPoints(); P.preview:SetPoint("TOPLEFT", 18, -236)
+	P:SetHeight(356)
 	EVC.EditEventPopRefresh()
 	P:Show()
 end
@@ -5207,6 +5275,16 @@ function EVC.EditEventPopRefresh()
 			end
 		end
 	end
+	-- name change on a posted event (v0.7.0)
+	local nt = EVC.StripCode(EVC.CleanTitle(P.name:GetText(), EVC.TitleMax(ev)), ev.code)
+	if (nt or nil) ~= (ev.title or nil) and EVC.GameInfo and EVC.GameInfo(ev) then
+		local gt = EVC.GameTitle({ name = ev.name, code = ev.code, title = nt })
+		if EVC.GameCanMove and EVC.GameCanMove(ev) and C_Calendar.EventSetTitle then
+			warn = warn .. "\n|cff80ff80Saving renames it on the game calendar too: \"" .. gt .. "\".|r"
+		else
+			warn = warn .. "\n|cffff9933On the game calendar it keeps its old name for now (it stays linked). " .. EVC.GameRenameWhy(ev) .. "|r"
+		end
+	end
 	local lt = date("*t", start)
 	P.preview:SetText("New time: " .. EVC.FmtDayLong(start) .. ", " .. TimeRange(fake) .. "\nServer " .. EVC.Clock(d.hr, d.mi) .. " = " .. EVC.Clock(lt.hour, lt.min) .. " your time" .. warn)
 end
@@ -5238,7 +5316,7 @@ function EVC.ViewNotes(ev)
 		main:HookScript("OnHide", function() viewPop:Hide() end)
 	end
 	viewPop.ev = ev
-	viewPop.title:SetText("Notes - " .. ev.name .. ", " .. EVC.FmtDay(ev.start))
+	viewPop.title:SetText("Notes - " .. EVC.EvName(ev) .. ", " .. EVC.FmtDay(ev.start))
 	viewPop.text:SetText(EVC.Wrappable(ev.note) or "No notes.")
 	viewPop.edit:SetShown(EVC.CanManage(ev))
 	viewPop:Show()

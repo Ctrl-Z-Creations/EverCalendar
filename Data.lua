@@ -120,13 +120,62 @@ function EVC.UsesZone(x)
 	return t == "social" or t == "dungeon"
 end
 
--- Social events can carry a custom name ("Darkshore Fishing Derby"). It only shows as the title of the
--- event's own page; everywhere else (lists, calendar, game calendar) uses the preset name.
-EVC.TITLE_MAX = 32
-function EVC.CleanTitle(s)
+-- Any event can carry a custom name ("Darkshore Fishing Derby", "Deadmines Speed Run"); social only until
+-- v0.7.0. It replaces the preset name everywhere: lists, the calendar, the event page and the game calendar,
+-- where it's posted as "<name> (<CODE>)" so older EverCalendar versions still recognise the event by its
+-- code (Seth, 2026-12-14). The game allows 31 letters, so the room for the name depends on the code.
+EVC.TITLE_MAX = 32 -- names saved before v0.7.0 (social) could be this long
+EVC.GAME_TITLE_MAX = 31
+-- cut a string to n bytes without leaving half a UTF-8 letter at the end
+function EVC.CutText(s, n)
+	if #s <= n then return s end
+	s = s:sub(1, n)
+	local last = s:find("[\192-\255][\128-\191]*$")
+	if last then
+		local lead = s:byte(last)
+		local need = lead >= 240 and 4 or lead >= 224 and 3 or 2
+		if #s - last + 1 < need then s = s:sub(1, last - 1) end
+	end
+	return s
+end
+-- how long a custom name can be for this preset / event (its code goes on the end on the game calendar)
+function EVC.TitleMax(x)
+	local code = (x and x.code) or "?"
+	return math.max(8, math.min(EVC.TITLE_MAX, EVC.GAME_TITLE_MAX - #code - 3))
+end
+-- a custom name typed with the code on the end ("Speed Run (DUN)"): drop the code, the game calendar
+-- title adds it (Seth's test 2026-12-14 gave "Speed Run (DUN) (DUN)")
+function EVC.StripCode(name, code)
+	if type(name) ~= "string" or type(code) ~= "string" or code == "" then return name end
+	local suffix = "(" .. code:lower() .. ")"
+	local n = name
+	while #n > #suffix and n:lower():sub(-#suffix) == suffix do n = n:sub(1, -#suffix - 1):gsub("%s+$", "") end
+	return n ~= "" and n or nil
+end
+-- a preset being saved with a new name or code: remember the old ones (up to 5 each), so events already on
+-- the game calendar under the old title stay linked (v0.7.0). Returns wasNames, wasCodes for EVC.Write.
+function EVC.PresetHistory(old, name, code)
+	local function add(list, v, now)
+		local out = {}
+		for _, x in ipairs(type(list) == "table" and list or {}) do
+			if type(x) == "string" and x:lower() ~= now:lower() and x:lower() ~= v:lower() then out[#out + 1] = x end
+		end
+		if v:lower() ~= now:lower() then out[#out + 1] = v end
+		while #out > 5 do table.remove(out, 1) end
+		return #out > 0 and out or false
+	end
+	if not old then return false, false end
+	return add(old.wasNames, old.name or "", name), add(old.wasCodes, old.code or "", code)
+end
+-- the name to show for an event: its custom name, else the preset name
+function EVC.EvName(ev)
+	return ev and (ev.title or ev.name) or "?"
+end
+function EVC.CleanTitle(s, max)
 	if type(s) ~= "string" then return nil end
 	s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|", ""):gsub("[%c]", " "):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s%s+", " ")
-	if #s > EVC.TITLE_MAX then s = s:sub(1, EVC.TITLE_MAX):gsub("%s+$", "") end
+	max = max or EVC.TITLE_MAX
+	if #s > max then s = EVC.CutText(s, max):gsub("%s+$", "") end
 	return s ~= "" and s or nil
 end
 
@@ -615,6 +664,9 @@ function EVC.Templates()
 					if r[f] ~= nil then t[f] = r[f] end
 				end
 				if type(r.t) == "table" then t.t = EVC.Copy(r.t) end
+				-- earlier names / codes (v0.7.0; false = none)
+				t.wasNames = type(r.wasNames) == "table" and r.wasNames or nil
+				t.wasCodes = type(r.wasCodes) == "table" and r.wasCodes or nil
 				t.edited = true
 			end
 		end
@@ -653,6 +705,7 @@ local function BuildEvent(rule, tpl, y, m, d)
 	local ev = {
 		id = id, ruleId = rule.id, dateKey = dk, tplId = tpl.id,
 		name = tpl.name, code = tpl.code, size = tpl.size or 10,
+		wasNames = tpl.wasNames, wasCodes = tpl.wasCodes, -- earlier preset names / codes (game calendar matching)
 		type = EVC.TypeOf(tpl), roles = EVC.UsesRoles(tpl), groups = tpl.groups or 1,
 		zone = (EVC.UsesZone(tpl) and type(rule.zone) == "string" and rule.zone ~= "") and rule.zone or nil,
 		start = EVC.RealmEpoch(y, m, d, rule.hr or 20, rule.mi or 0),
@@ -661,7 +714,7 @@ local function BuildEvent(rule, tpl, y, m, d)
 		leader = rule.leader, rule = rule,
 		note = (type(rule.note) == "string" and rule.note ~= "") and rule.note or nil,
 	}
-	if ev.type == "social" then ev.title = EVC.CleanTitle(rule.title) end
+	ev.title = EVC.StripCode(EVC.CleanTitle(rule.title), tpl.code) -- custom name (any type since v0.7.0)
 	ev.baseStart, ev.baseZone, ev.baseTitle = ev.start, ev.zone, ev.title
 	local o = EVC.Get("ev:" .. id)
 	if o then
@@ -674,7 +727,7 @@ local function BuildEvent(rule, tpl, y, m, d)
 		if o.leader ~= nil then ev.leader = o.leader or nil end
 		ev.cancelled = o.cancel and true or nil
 		-- a custom name for just this night ("" = no custom name tonight)
-		if ev.type == "social" and type(o.title) == "string" then ev.title = EVC.CleanTitle(o.title); ev.titleCustom = true end
+		if type(o.title) == "string" then ev.title = EVC.StripCode(EVC.CleanTitle(o.title), tpl.code); ev.titleCustom = true end
 		-- a note set for just this night replaces the weekly note ("" = no note tonight)
 		if type(o.note) == "string" then
 			ev.note = o.note ~= "" and o.note or nil
