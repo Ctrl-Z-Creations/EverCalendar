@@ -313,9 +313,30 @@ function EVC.ReadRoster()
 		end
 	end
 	EVC.roster = roster
+	-- right after login the member list can arrive before the guild's name does. Without the name there
+	-- is no calendar to open yet, so wait for it (each roster read and this timer try again).
+	if not EVC.GuildKey() then
+		if not EVC.rosterRetry then
+			EVC.rosterRetry = true
+			C_Timer.After(2, function() EVC.rosterRetry = nil; EVC.ReadRoster() end)
+		end
+		return
+	end
 	local first = not EVC.rosterReady
 	EVC.rosterReady = true
-	if first and EVC.OnRosterReady then EVC.OnRosterReady() end
+	if first and EVC.OnRosterReady then EVC.OnRosterReady()
+	elseif EVC.FixCharGuilds() then EVC.UpdateMyChar(); EVC.Changed() end
+end
+
+-- my characters that lost their guild tag (before v0.7.1 a moment without a guild name wiped it) get it
+-- back when they're on this guild's member list. Returns true if any changed.
+function EVC.FixCharGuilds()
+	local gk, fixed = EVC.GuildKey(), false
+	if EVC.demo or not gk or not EVC.db then return false end
+	for name, c in pairs(EVC.db.chars) do
+		if (not c.guild or c.guild == "demo") and EVC.roster[EVC.Key(name)] then c.guild = gk; fixed = true end
+	end
+	return fixed
 end
 
 function EVC.Member(name)
@@ -411,8 +432,11 @@ end
 function EVC.MyChars()
 	if EVC.demo then return EVC.demo.myChars end
 	local gk, list = EVC.GuildKey(), {}
+	if not gk then return list end
+	local me = EVC.Me()
 	for name, c in pairs(EVC.db.chars) do
-		if c.guild == gk then list[#list + 1] = { name = name, class = c.class, level = c.level, specRoles = c.specRoles } end
+		-- the character you're on is in this guild by definition, whatever was saved
+		if c.guild == gk or name == me then list[#list + 1] = { name = name, class = c.class, level = c.level, specRoles = c.specRoles } end
 	end
 	table.sort(list, function(a, b) return a.name < b.name end)
 	return list
@@ -420,17 +444,28 @@ end
 
 -- remember this character (class, level, guild) and publish my character list
 function EVC.UpdateMyChar()
+	if EVC.demo then return end
 	local me = EVC.Me()
 	if not me then return end
 	local c = EVC.db.chars[me] or {}
 	c.class = EVC.MyClass()
 	c.level = UnitLevel("player")
-	c.guild = EVC.GuildKey()
+	-- no guild name doesn't mean no guild: the game leaves it blank for a moment after login. Keep the
+	-- saved guild then, and only clear it when the game still says "no guild" a while later.
+	local gk = EVC.GuildKey()
+	if gk then c.guild = gk
+	elseif c.guild and not EVC.leftCheck and not (IsInGuild and IsInGuild()) then
+		EVC.leftCheck = true
+		C_Timer.After(15, function()
+			EVC.leftCheck = nil
+			if not (IsInGuild and IsInGuild()) then c.guild = nil end
+		end)
+	end
 	c.specRoles = c.specRoles or {}
 	local talents = EVC.TalentRole and EVC.TalentRole()
 	if talents and talents.role then c.specRoles[talents.group or 1] = talents.role end
 	EVC.db.chars[me] = c
-	if not c.guild then return end
+	if not gk or not EVC.rosterReady then return end -- (runs again once the member list is in)
 	-- publish { char = class } for my characters in this guild, if it changed
 	local chars = {}
 	for _, ch in ipairs(EVC.MyChars()) do chars[ch.name] = ch.class or "?" end
@@ -1177,6 +1212,7 @@ function EVC.DataInit()
 	EVC.On("PLAYER_GUILD_UPDATE", function()
 		EVC.indexDirty = true
 		EVC.RequestRoster()
+		if EVC.db then EVC.UpdateMyChar() end -- joined or left a guild
 	end)
 	local function talents()
 		C_Timer.After(1, function() if EVC.db then EVC.UpdateMyChar() end end)
@@ -1193,6 +1229,7 @@ end
 
 -- called once the guild roster has loaded (ranks are needed to check incoming changes)
 function EVC.OnRosterReady()
+	EVC.FixCharGuilds()
 	EVC.UpdateMyChar()
 	EVC.Prune()
 	EVC.indexDirty = true

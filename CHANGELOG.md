@@ -1,5 +1,10 @@
 # EverCalendar
 
+## v0.7.1 (beta)
+
+- **Fixed: the character you're on could be missing from the "Your Signup" list,** so you could only sign up an alt. Right after login the game can report no guild name for a moment, and EverCalendar then forgot which guild that character was in. It now waits for the name, always lists the character you're logged into, and puts back characters that had gone missing, as long as they're in the guild. Nothing to redo: update and log in.
+- If the guild's name arrived late, the first guild sync after login could also be skipped. It now waits too.
+
 ## v0.7.0 (beta)
 
 - **Custom names for every event, on the game calendar too.** Raids, dungeons, PvP and social events can all have a custom name (Officer > Event Schedule, or Edit Event for one night), for example "Deadmines Speed Run". It's shown instead of the preset name everywhere in EverCalendar, and it's the title on the game calendar, so guild members without the addon see it there. Leave it empty to keep the preset name.
